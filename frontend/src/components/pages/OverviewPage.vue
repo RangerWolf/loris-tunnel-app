@@ -1,5 +1,5 @@
 <script setup>
-import { latencyLabel, latencyTitle, formatLatencyLabel } from '../../utils/tunnel-latency'
+import { latencyLabel, latencyTitle, formatLatencyLabel, devTunnelWarning } from '../../utils/tunnel-latency'
 import IconActionButton from '../common/IconActionButton.vue'
 import SoftActionButton from '../common/SoftActionButton.vue'
 import TooltipText from '../common/TooltipText.vue'
@@ -8,6 +8,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
+  devTunnelAccountState: { type: String, default: '' },
   pendingTunnelActions: { type: Map, required: true },
   tunnels: { type: Array, default: () => [] },
   totalTunnels: { type: Number, required: true },
@@ -109,6 +110,7 @@ function routeLines(tunnel) {
                 <td class="fw-semibold">
                   <TooltipText :text="tunnel.name" />
                   <span class="lt-tunnel-secondary lt-tunnel-type-sub">{{ tunnelTypeLabel(tunnel) }}</span>
+                  <span v-if="devTunnelWarning(tunnel, devTunnelAccountState)" class="status-badge error d-inline-flex mt-1">{{ $t('app.tunnels.status.error') }}</span>
                 </td>
                 <td class="lt-overview-route">
                   <div class="tunnel-route-wrap">

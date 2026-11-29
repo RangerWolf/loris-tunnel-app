@@ -34,6 +34,9 @@ import (
 )
 
 const usageHeartbeatInterval = 2 * time.Hour
+const devTunnelLoginCheckInterval = time.Hour
+const devTunnelActiveLoginCheckInterval = time.Minute
+const devTunnelLoginRetryInterval = 5 * time.Minute
 const (
 	aiReportSupportEmail = "admin@lorisdev.cc"
 	maxMailtoSubjectLen  = 180
@@ -75,6 +78,9 @@ type App struct {
 
 	usageReporterStop chan struct{}
 	usageReporterWG   sync.WaitGroup
+
+	devTunnelLoginStop chan struct{}
+	devTunnelLoginWG   sync.WaitGroup
 
 	trafficMu       sync.Mutex
 	lastTrafficUp   uint64
@@ -253,6 +259,7 @@ func (a *App) startup(ctx context.Context) {
 			}
 		}()
 		a.startUsageReporter()
+		a.startDevTunnelLoginWatch()
 	}
 }
 
@@ -281,6 +288,7 @@ func (a *App) shutdown(ctx context.Context) {
 		a.cloudSync.Close()
 	}
 	a.stopUsageReporter()
+	a.stopDevTunnelLoginWatch()
 	if a.tunnel != nil {
 		a.configGate.Lock()
 		a.tunnel.Shutdown()
@@ -315,6 +323,100 @@ func (a *App) startUsageReporter() {
 			}
 		}
 	}()
+}
+
+func (a *App) startDevTunnelLoginWatch() {
+	if a.tunnel == nil || a.devTunnelLoginStop != nil {
+		return
+	}
+	a.devTunnelLoginStop = make(chan struct{})
+	a.devTunnelLoginWG.Add(1)
+	go func() {
+		defer a.devTunnelLoginWG.Done()
+		lastCheck := time.Now()
+		lastTick := lastCheck
+		interval := devTunnelLoginCheckInterval
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-a.devTunnelLoginStop:
+				return
+			case now := <-ticker.C:
+				checkInterval := interval
+				if a.tunnel.HasActiveDevTunnels() {
+					checkInterval = devTunnelActiveLoginCheckInterval
+				}
+				if !devTunnelLoginDue(now, lastTick, lastCheck, checkInterval) {
+					lastTick = now
+					continue
+				}
+				lastTick = now
+				lastCheck = now
+				interval = a.checkDevTunnelLogin()
+			}
+		}
+	}()
+}
+
+func (a *App) stopDevTunnelLoginWatch() {
+	if a.devTunnelLoginStop == nil {
+		return
+	}
+	close(a.devTunnelLoginStop)
+	a.devTunnelLoginStop = nil
+	a.devTunnelLoginWG.Wait()
+}
+
+// checkDevTunnelLogin reads the CLI login. It does not refresh the token.
+// A network failure is retried sooner and is not reported as signed out.
+func (a *App) checkDevTunnelLogin() time.Duration {
+	if a.tunnel == nil || a.tunnel.DevTunnelLoginInProgress() {
+		return devTunnelLoginCheckInterval
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	status, err := a.tunnel.DevTunnelStatus(ctx)
+	if err != nil {
+		slog.Info("dev tunnel login check failed", "err", err)
+		return devTunnelLoginRetryInterval
+	}
+	if status.LoginInProgress {
+		return devTunnelLoginCheckInterval
+	}
+	if a.ctx != nil {
+		wailsruntime.EventsEmit(a.ctx, "devtunnel:account", status)
+	}
+	if status.AccountState == "unknown" {
+		network := devTunnelLoginDetailIsNetwork(status.Detail)
+		slog.Info("dev tunnel login check unavailable", "network", network)
+		if network {
+			return devTunnelLoginRetryInterval
+		}
+		return devTunnelLoginCheckInterval
+	}
+	slog.Info("dev tunnel login check", "state", status.AccountState)
+	return devTunnelLoginCheckInterval
+}
+
+func devTunnelLoginDue(now, lastTick, lastCheck time.Time, interval time.Duration) bool {
+	if !lastTick.IsZero() && now.Sub(lastTick) > 2*time.Minute {
+		return true
+	}
+	if interval <= 0 {
+		interval = devTunnelLoginCheckInterval
+	}
+	return !lastCheck.IsZero() && now.Sub(lastCheck) >= interval
+}
+
+func devTunnelLoginDetailIsNetwork(detail string) bool {
+	lower := strings.ToLower(detail)
+	for _, word := range []string{"timeout", "timed out", "deadline", "connection refused", "no such host", "network", "tls", "i/o"} {
+		if strings.Contains(lower, word) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) stopUsageReporter() {
@@ -850,6 +952,14 @@ func (a *App) StartDevTunnelLogin(kind string) error {
 			"url":   loginURL,
 		})
 	}, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		resumed, err := a.tunnel.ResumeDevTunnelsAfterLogin(ctx, a.tunnelStartLimit())
+		cancel()
+		if err != nil {
+			slog.Debug("dev tunnel resume after login skipped", "err", err)
+		} else if resumed > 0 {
+			slog.Info("dev tunnel resume after login", "count", resumed)
+		}
 		if a.ctx == nil {
 			return
 		}

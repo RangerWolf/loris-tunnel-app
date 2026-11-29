@@ -588,6 +588,45 @@ func (b *TunnelBiz) TrafficSnapshot() (up, down uint64) {
 // Callers serialize preparation with config mutations using App.configGate.
 // Non-positive maxRunning means unlimited. In-flight starts count toward positive limits.
 func (b *TunnelBiz) StartAutoStart(maxRunning int) error { return b.startSelected(maxRunning, nil) }
+
+// ResumeDevTunnelsAfterLogin starts Dev Tunnels that were waiting on a login.
+// Auto-start tunnels and tunnels already marked auth_required are included.
+// A manual stop stays stopped. The caller must already hold a signed-in CLI session.
+func (b *TunnelBiz) ResumeDevTunnelsAfterLogin(ctx context.Context, maxRunning int) (int, error) {
+	if err := b.dev.Preflight(ctx); err != nil {
+		return 0, err
+	}
+	cfg, err := b.storage.Load()
+	if err != nil {
+		return 0, err
+	}
+	ids := devTunnelResumeIDs(cfg.Tunnels, b.isRunning)
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err = b.StartPreviouslyRunning(ids, maxRunning); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+func devTunnelResumeIDs(tunnels []model.Tunnel, running func(int) bool) []int {
+	ids := make([]int, 0)
+	for _, item := range tunnels {
+		if item.ProviderName() != model.ProviderDevTunnel || item.ManuallyStopped {
+			continue
+		}
+		if !item.AutoStart && item.Status != "auth_required" {
+			continue
+		}
+		if running != nil && running(item.ID) {
+			continue
+		}
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
 func (b *TunnelBiz) StartPreviouslyRunning(ids []int, maxRunning int) error {
 	selected := map[int]bool{}
 	for _, id := range ids {
@@ -859,7 +898,7 @@ func (b *TunnelBiz) watchRuntime(id int, run tunnelRuntime) {
 					slog.Warn("tunnel runtime disconnected", "tunnel_id", id, "attempt", evt.Reconnect.Attempt)
 				}
 				status := "error"
-				if b.runProvider[id] == model.ProviderFRP || b.runProvider[id] == model.ProviderDevTunnel {
+				if b.runProvider[id] == model.ProviderFRP || b.runProvider[id] == model.ProviderDevTunnel || b.runProvider[id] == model.ProviderSSH {
 					status = "reconnecting"
 				}
 				// Retry progress is runtime-only; persist only the transition.
@@ -868,6 +907,11 @@ func (b *TunnelBiz) watchRuntime(id int, run tunnelRuntime) {
 				}
 				disconnected = true
 			case forward.RuntimeEventReconnected:
+				if b.runProvider[id] == model.ProviderDevTunnel {
+					if sample := b.publicLatency[id]; sample != nil {
+						sample.reset("")
+					}
+				}
 				disconnected = false
 				slog.Info("tunnel runtime reconnected", "tunnel_id", id)
 				_, _ = b.updateStatus(id, "running", "")
@@ -1227,6 +1271,25 @@ func providerFailureStatus(err error) string {
 	}
 }
 
+// HasActiveDevTunnels includes hosts that are reconnecting.
+func (b *TunnelBiz) HasActiveDevTunnels() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, provider := range b.runProvider {
+		if provider == model.ProviderDevTunnel {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *TunnelBiz) DevTunnelLoginInProgress() bool {
+	if b.dev == nil {
+		return false
+	}
+	return b.dev.LoginInProgress()
+}
+
 func (b *TunnelBiz) DevTunnelStatus(ctx context.Context) (devtunnel.Status, error) {
 	status, err := b.dev.Inspect(ctx)
 	if err == nil {
@@ -1298,7 +1361,15 @@ func (b *TunnelBiz) CancelDevTunnelInstall() {
 	b.dev.CancelInstall()
 }
 
-func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (tunnelRuntime, error) {
+func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (run tunnelRuntime, err error) {
+	started := time.Now()
+	defer func() {
+		id := ""
+		if task != nil && task.DevTunnel != nil {
+			id = task.DevTunnel.TunnelID
+		}
+		slog.Info("dev tunnel start timing", "record_id", task.ID, "tunnel_id", id, "step", "total", "elapsed", time.Since(started).Round(time.Millisecond), "ok", err == nil)
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	b.mu.Lock()
@@ -1316,7 +1387,7 @@ func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (tunnelRuntime, err
 			return nil, err
 		}
 	}
-	if err := b.dev.Preflight(ctx); err != nil {
+	if err = b.dev.Preflight(ctx); err != nil {
 		return nil, err
 	}
 	cfg := task.DevTunnel
@@ -1371,7 +1442,8 @@ func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (tunnelRuntime, err
 	}
 	unlock := b.lockResource(resourceLockKey(model.ProviderDevTunnel, id))
 	defer unlock()
-	if err := b.prepareExistingDevTunnel(ctx, task.ID, cfg, id, port, protocol); err != nil {
+	portsReady, err := b.prepareExistingDevTunnel(ctx, task.ID, cfg, id, port, protocol)
+	if err != nil {
 		return nil, err
 	}
 	id = strings.TrimSpace(cfg.TunnelID)
@@ -1379,7 +1451,7 @@ func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (tunnelRuntime, err
 	if targetHost == "" {
 		targetHost = task.LocalHost
 	}
-	runtime := &devServiceRuntime{biz: b, key: strings.ToLower(id), id: task.ID, target: devtunnel.ServiceTarget{Host: targetHost, Port: cfg.TunnelPort, LocalPort: port}, done: make(chan struct{}), events: make(chan forward.RuntimeEvent, 16)}
+	runtime := &devServiceRuntime{biz: b, key: strings.ToLower(id), id: task.ID, target: devtunnel.ServiceTarget{Host: targetHost, Port: cfg.TunnelPort, LocalPort: port}, portsReady: portsReady, done: make(chan struct{}), events: make(chan forward.RuntimeEvent, 16)}
 	b.mu.Lock()
 	if b.starting[task.ID] != task {
 		b.mu.Unlock()
@@ -1397,7 +1469,8 @@ func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (tunnelRuntime, err
 }
 
 // Caller holds the resource lock through reconciliation and host startup.
-func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cfg *model.DevTunnelConfig, id string, port int, protocol string) error {
+// The bool is true when the remote port already matched, so host can omit -p.
+func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cfg *model.DevTunnelConfig, id string, port int, protocol string) (bool, error) {
 	check := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1415,68 +1488,77 @@ func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cf
 		return b.checkDevTunnelOwner(selfID, id)
 	}
 	if err := check(); err != nil {
-		return err
+		return false, err
 	}
 	detail := b.dev.GetResource(ctx, id)
 	if detail.State != devtunnel.ResourceReady {
-		return devTunnelResourceError(detail)
+		return false, devTunnelResourceError(detail)
 	}
 	if !detail.Resource.PortsKnown {
-		return fmt.Errorf("remote port list is unknown")
+		return false, fmt.Errorf("remote port list is unknown")
 	}
 	qualified := strings.TrimSpace(detail.Resource.ID)
 	if qualified != "" && devtunnel.ValidTunnelID(qualified) {
 		if !devtunnel.SameTunnelID(id, qualified) {
-			return fmt.Errorf("remote Tunnel ID does not match requested ID")
+			return false, fmt.Errorf("remote Tunnel ID does not match requested ID")
 		}
 		id = qualified
 	}
 	if err := check(); err != nil {
-		return err
+		return false, err
 	}
 	published, err := b.allocateDevTunnelPort(cfg.LocalHost, port)
 	if err != nil {
-		return err
+		return false, err
 	}
+	deletedPorts := 0
+	ensuredPort := false
 	// Validate the retained port before deleting anything else.
 	match := devtunnel.MatchPort(detail.Resource, published, protocol)
 	if match != nil && !errors.Is(match, devtunnel.ErrNoPorts) {
-		return match
+		return false, match
 	}
 	for _, remote := range detail.Resource.Ports {
 		if remote.Number == published {
 			continue
 		}
 		if err := check(); err != nil {
-			return err
+			return false, err
 		}
 		if err := b.dev.DeletePort(ctx, id, remote.Number); err != nil {
-			return fmt.Errorf("delete extra public port %d: %w", remote.Number, err)
+			return false, fmt.Errorf("delete extra public port %d: %w", remote.Number, err)
 		}
+		deletedPorts++
 	}
 	if errors.Is(match, devtunnel.ErrNoPorts) {
 		if err := check(); err != nil {
-			return err
+			return false, err
 		}
 		if err := b.dev.EnsurePort(ctx, id, published, protocol); err != nil {
-			return err
+			return false, err
 		}
+		ensuredPort = true
 	}
 	if err := check(); err != nil {
-		return err
+		return false, err
 	}
-	verified := b.dev.GetResource(ctx, id)
-	if verified.State != devtunnel.ResourceReady {
-		return devTunnelResourceError(verified)
+	verified := detail
+	if deletedPorts > 0 || ensuredPort {
+		verified = b.dev.GetResource(ctx, id)
+		if verified.State != devtunnel.ResourceReady {
+			return false, devTunnelResourceError(verified)
+		}
+	} else {
+		slog.Info("dev tunnel skip port recheck", "record_id", selfID, "tunnel_id", id)
 	}
 	if !verified.Resource.PortsKnown || len(verified.Resource.Ports) != 1 || verified.Resource.Ports[0].Number != published {
-		return fmt.Errorf("remote ports do not match sole public port %d after cleanup: %v", published, verified.Resource.Ports)
+		return false, fmt.Errorf("remote ports do not match sole public port %d after cleanup: %v", published, verified.Resource.Ports)
 	}
 	if err := devtunnel.MatchPort(verified.Resource, published, protocol); err != nil {
-		return err
+		return false, err
 	}
 	if err := check(); err != nil {
-		return err
+		return false, err
 	}
 	_, err = b.storage.Update(func(config *conf.Config) error {
 		if err := ensureDevTunnelIDAvailable(config.Tunnels, selfID, model.TunnelPayload{Provider: model.ProviderDevTunnel, DevTunnel: &model.DevTunnelConfig{TunnelID: id}}); err != nil {
@@ -1497,14 +1579,14 @@ func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cf
 		return ErrTunnelNotFound
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	cfg.TunnelID = id
 	cfg.TunnelPort = published
 	cfg.LastPublicURL = ""
 	b.forgetURL(selfID)
 	b.updateDevResourceCache(verified.Resource, false)
-	return nil
+	return deletedPorts == 0 && !ensuredPort, nil
 }
 
 func (b *TunnelBiz) startCanceled(id int) bool {

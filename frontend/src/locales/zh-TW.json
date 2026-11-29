@@ -498,6 +498,7 @@
             "signedOut": "未登入",
             "signedIn": "已登入",
             "expired": "登入已過期",
+            "resumeAfterLogin": "登入完成後會自動啟動 {count} 條隧道",
             "unknown": "暫時無法確認狀態",
             "signInGitHub": "使用 GitHub 登入",
             "signInMicrosoft": "使用 Microsoft 登入",

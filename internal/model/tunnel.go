@@ -89,6 +89,7 @@ type Tunnel struct {
 	Reconnect         *ReconnectInfo          `json:"reconnect,omitempty" toml:"-"`
 	FRP               *FRPTunnelConfig        `json:"frp,omitempty" toml:"frp,omitempty"`
 	OriginState       string                  `json:"originState,omitempty" toml:"-"`
+	ProbeWarning      bool                    `json:"publicProbeWarning,omitempty" toml:"-"`
 	LatencyState      string                  `json:"latencyState,omitempty" toml:"-"`
 	LatencyCheckedAt  string                  `json:"latencyCheckedAt,omitempty" toml:"-"`
 	LatencyHTTPStatus int                     `json:"latencyHttpStatus,omitempty" toml:"-"`

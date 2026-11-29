@@ -599,10 +599,12 @@ case "$1" in
   host)
     tunnel="$2"
     shift 2
+    printed=0
     while [ "$#" -gt 0 ]; do
-      if [ "$1" = "-p" ]; then shift; echo "Connect via browser: https://abc123-$1.usw3.devtunnels.ms"; fi
+      if [ "$1" = "-p" ]; then shift; echo "Connect via browser: https://abc123-$1.usw3.devtunnels.ms"; printed=1; fi
       shift
     done
+    if [ "$printed" -eq 0 ]; then echo "Connect via browser: https://abc123-3000.usw3.devtunnels.ms"; fi
     echo "Ready to accept connections for tunnel: $tunnel"
     while true; do sleep 0.2; done
     ;;

@@ -498,6 +498,7 @@
             "signedOut": "Не выполнен вход",
             "signedIn": "Вход выполнен",
             "expired": "Срок действия истёк",
+            "resumeAfterLogin": "После входа автоматически запустятся туннели: {count}.",
             "unknown": "Статус недоступен",
             "signInGitHub": "Войти через GitHub",
             "signInMicrosoft": "Войти через Microsoft",

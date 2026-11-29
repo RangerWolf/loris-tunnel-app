@@ -19,7 +19,12 @@ func TestDevReconnectStateAndStop(t *testing.T) {
 	b.mu.Lock()
 	b.runs[created.ID] = r
 	b.runProvider[created.ID] = model.ProviderDevTunnel
+	probe := &publicLatency{run: r, cancel: func() {}}
+	b.publicLatency[created.ID] = probe
 	b.mu.Unlock()
+	if !b.HasActiveDevTunnels() {
+		t.Fatal("active Dev Tunnel was missed")
+	}
 	if _, err = b.updateStatus(created.ID, "running", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +54,18 @@ func TestDevReconnectStateAndStop(t *testing.T) {
 		if b.RunningCount() != 1 {
 			t.Fatal("retry lost reserved slot")
 		}
+		b.mu.Lock()
+		probe.record(latencyResult{state: "timeout"})
+		probe.record(latencyResult{state: "failed"})
+		b.mu.Unlock()
 		r.emit(forward.RuntimeEvent{Type: forward.RuntimeEventReconnected})
 		awaitStatus("running")
+		b.mu.Lock()
+		failures := probe.failures
+		b.mu.Unlock()
+		if failures != 0 {
+			t.Fatal("reconnection retained old probe failures")
+		}
 		cfg, _ := b.storage.Load()
 		if cfg.Tunnels[0].LastError != "" {
 			t.Fatal("recovery retained error")
@@ -65,4 +80,7 @@ func TestDevReconnectStateAndStop(t *testing.T) {
 	<-watched
 	// Completed stop releases ownership and the reconnect watcher.
 	awaitStatus("stopped")
+	if b.HasActiveDevTunnels() {
+		t.Fatal("stopped Dev Tunnel was treated as active")
+	}
 }

@@ -71,6 +71,7 @@ type LocalForward struct {
 	bytesDown   atomic.Uint64
 	stopOnce    sync.Once
 	wg          sync.WaitGroup
+	lifecycleWG sync.WaitGroup
 }
 
 func NewLocalForward(tunnel model.Tunnel, jumpers []model.Jumper) *LocalForward {
@@ -137,10 +138,13 @@ func (f *LocalForward) Start() error {
 	if mode == "remote" {
 		ln, err = f.bindRemoteListener(client)
 		if err != nil {
+			// A stale remote SSH session may still own this port after the app exits.
+			// Release this SSH chain and retry with fresh connections in the background.
 			closeChain()
-			f.setRunErr(err)
-			slog.Error("tunnel remote listen failed", "tunnel_id", f.tunnel.ID, "name", f.tunnel.Name, "err", err)
-			return err
+			slog.Warn("tunnel remote listen failed; reconnecting", "tunnel_id", f.tunnel.ID, "name", f.tunnel.Name, "err", err)
+			go f.serveRemote(f.done)
+			f.startLifecycleMonitor(func() { f.recoverRemoteStartup(err) })
+			return nil
 		}
 	} else {
 		localHost := strings.TrimSpace(f.tunnel.LocalHost)
@@ -175,8 +179,42 @@ func (f *LocalForward) Start() error {
 	} else {
 		go f.serveLocal(done)
 	}
-	go f.monitorClientLifecycle(client)
+	f.startLifecycleMonitor(func() { f.monitorClientLifecycle(client) })
 	return nil
+}
+
+func (f *LocalForward) startLifecycleMonitor(run func()) {
+	f.lifecycleWG.Add(1)
+	go func() {
+		defer f.lifecycleWG.Done()
+		run()
+	}()
+}
+
+// recoverRemoteStartup handles remote port allocation failures without requiring
+// the user to manually press Retry. Only Stop can cancel remote retries.
+func (f *LocalForward) recoverRemoteStartup(initialErr error) {
+	defer f.closeEvents()
+	f.emitEvent(RuntimeEvent{Type: RuntimeEventDisconnected, Err: initialErr})
+
+	client, closeChain, err := f.reconnectWithBackoff()
+	if err != nil {
+		f.setRunErr(err)
+		return
+	}
+	if client == nil || f.isStopping() {
+		if closeChain != nil {
+			closeChain()
+		}
+		return
+	}
+
+	f.setClient(client, closeChain)
+	if f.isStopping() {
+		return
+	}
+	f.emitEvent(RuntimeEvent{Type: RuntimeEventReconnected})
+	f.monitorClientLifecycle(client)
 }
 
 func (f *LocalForward) Stop() error {
@@ -197,17 +235,20 @@ func (f *LocalForward) Stop() error {
 		if keepStop != nil {
 			close(keepStop)
 		}
+		// Cancel the remote tcpip-forward request while the SSH connection
+		// is still alive; closing the client first prevents this handshake.
+		if ln != nil {
+			_ = ln.Close()
+		}
 		if closeClient != nil {
 			closeClient()
 		} else if c != nil {
 			_ = c.Close()
 		}
-		if ln != nil {
-			_ = ln.Close()
-		}
 		if done != nil {
 			<-done
 		}
+		f.lifecycleWG.Wait()
 		f.wg.Wait()
 	})
 	return nil
@@ -281,7 +322,7 @@ func (f *LocalForward) serveRemote(done chan struct{}) {
 	defer close(done)
 
 	for {
-		if f.isStopping() {
+		if f.isStopping() || f.Err() != nil {
 			return
 		}
 
@@ -396,6 +437,10 @@ func (f *LocalForward) monitorClientLifecycle(client *ssh.Client) {
 			Type: RuntimeEventDisconnected,
 			Err:  disconnectErr,
 		})
+		if normalizeForwardMode(f.tunnel.Mode) == "remote" {
+			f.closeListener()
+		}
+		// Fully close the old SSH chain before requesting the same remote port.
 		f.setClient(nil, nil)
 
 		reconnectedClient, reconnectClose, reconnectErr := f.reconnectWithBackoff()
@@ -408,11 +453,14 @@ func (f *LocalForward) monitorClientLifecycle(client *ssh.Client) {
 		if reconnectedClient == nil {
 			return
 		}
+		f.setClient(reconnectedClient, reconnectClose)
+		if f.isStopping() {
+			return
+		}
 		f.emitEvent(RuntimeEvent{
 			Type: RuntimeEventReconnected,
 		})
 		slog.Info("tunnel reconnected", "tunnel_id", f.tunnel.ID, "name", f.tunnel.Name)
-		f.setClient(reconnectedClient, reconnectClose)
 		client = reconnectedClient
 	}
 }
@@ -490,6 +538,9 @@ func (f *LocalForward) reconnectWithBackoff() (*ssh.Client, func(), error) {
 		return nil, nil, nil
 	}
 
+	// Remote port allocation can remain blocked by a stale server-side SSH
+	// session for an unknown duration. Keep retrying remote tunnels until Stop.
+	remote := normalizeForwardMode(f.tunnel.Mode) == "remote"
 	deadline := time.Now().Add(reconnectTimeout)
 	wait := initReconnectWait
 	var lastErr error
@@ -497,8 +548,11 @@ func (f *LocalForward) reconnectWithBackoff() (*ssh.Client, func(), error) {
 
 	for {
 		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if !remote && remaining <= 0 {
 			break
+		}
+		if remote {
+			remaining = wait
 		}
 
 		if !waitOrStop(minDuration(wait, remaining), stop) {
@@ -518,7 +572,14 @@ func (f *LocalForward) reconnectWithBackoff() (*ssh.Client, func(), error) {
 					wait = nextReconnectWait(wait)
 					continue
 				}
-				f.replaceListener(ln)
+				if !f.replaceListener(ln) {
+					closeChain()
+					return nil, nil, nil
+				}
+			}
+			if f.isStopping() {
+				closeChain()
+				return nil, nil, nil
 			}
 			slog.Info("tunnel reconnect succeeded", "tunnel_id", f.tunnel.ID, "name", f.tunnel.Name, "attempt", attempt)
 			return client, closeChain, nil
@@ -657,13 +718,20 @@ func (f *LocalForward) stopSignal() <-chan struct{} {
 
 func (f *LocalForward) setClient(client *ssh.Client, closeFn func()) {
 	f.mu.Lock()
+	if f.stopping {
+		f.mu.Unlock()
+		if closeFn != nil {
+			closeFn()
+		}
+		return
+	}
 	oldClose := f.clientClose
-	defer f.mu.Unlock()
 	f.client = client
 	f.clientClose = closeFn
 	f.lastLatency = 0
+	f.mu.Unlock()
 	if oldClose != nil {
-		go oldClose()
+		oldClose()
 	}
 }
 
@@ -676,14 +744,20 @@ func (f *LocalForward) setLastLatency(latency time.Duration) {
 	f.mu.Unlock()
 }
 
-func (f *LocalForward) replaceListener(listener net.Listener) {
+func (f *LocalForward) replaceListener(listener net.Listener) bool {
 	f.mu.Lock()
+	if f.stopping {
+		f.mu.Unlock()
+		_ = listener.Close()
+		return false
+	}
 	old := f.listener
 	f.listener = listener
 	f.mu.Unlock()
 	if old != nil && old != listener {
 		_ = old.Close()
 	}
+	return true
 }
 
 func (f *LocalForward) closeListener() {

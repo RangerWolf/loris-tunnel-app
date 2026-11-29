@@ -42,10 +42,13 @@ type Client struct {
 
 	mu            sync.Mutex
 	version       string
+	versionPath   string
+	versionMod    int64
 	loginCmd      *exec.Cmd
 	loginPhase    string
 	loginURL      string
 	loginError    string
+	loginRejected bool
 	installing    bool
 	installCancel context.CancelFunc
 
@@ -83,19 +86,77 @@ func (c *Client) Inspect(ctx context.Context) (Status, error) {
 	status.Installed = true
 	status.Path = path
 	status.Source = source
-	versionOut, versionErr := c.run(ctx, path, "--version")
-	if versionErr != nil && strings.TrimSpace(versionOut) == "" {
+	version, versionErr := c.cliVersion(ctx, path)
+	if versionErr != nil {
 		status.Installed = false
 		status.Detail = clip(versionErr.Error(), 240)
 		return status, nil
 	}
-	status.Version = ParseVersion(versionOut)
-	c.mu.Lock()
-	c.version = status.Version
-	c.mu.Unlock()
+	status.Version = version
 	userOut, userErr := c.run(ctx, path, "user", "show", "-j")
 	status.AccountState, status.AccountLabel, status.Detail = ParseAccount(userOut, userErr)
+	// user show can still print the cached identity after list is rejected.
+	if status.AccountState == "signed_in" && c.loginWasRejected() {
+		status.AccountState = "expired"
+	}
 	return status, nil
+}
+
+// LoginInProgress reports a browser login that has not exited.
+func (c *Client) LoginInProgress() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loginCmd != nil
+}
+
+// cliVersion caches a successful --version for this process, keyed by path and mtime.
+func (c *Client) cliVersion(ctx context.Context, path string) (string, error) {
+	info, statErr := os.Stat(path)
+	var mod int64
+	if statErr == nil {
+		mod = info.ModTime().UnixNano()
+		c.mu.Lock()
+		if c.version != "" && c.versionPath == path && c.versionMod == mod {
+			version := c.version
+			c.mu.Unlock()
+			return version, nil
+		}
+		c.mu.Unlock()
+	}
+	out, err := c.run(ctx, path, "--version")
+	if err != nil && strings.TrimSpace(out) == "" {
+		return "", err
+	}
+	version := ParseVersion(out)
+	if version != "" && statErr == nil {
+		c.mu.Lock()
+		c.version = version
+		c.versionPath = path
+		c.versionMod = mod
+		c.mu.Unlock()
+	}
+	return version, nil
+}
+
+func (c *Client) loginWasRejected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loginRejected
+}
+
+func (c *Client) noteLoginRejected(state string) {
+	if state != ResourceAuth {
+		return
+	}
+	c.mu.Lock()
+	c.loginRejected = true
+	c.mu.Unlock()
+}
+
+func (c *Client) clearLoginRejected() {
+	c.mu.Lock()
+	c.loginRejected = false
+	c.mu.Unlock()
 }
 
 // Preflight rejects start attempts that cannot host yet.
@@ -196,6 +257,9 @@ func (c *Client) StartLogin(kind string, progress func(phase, url string), done 
 		} else {
 			c.loginError = clip(output.String()+" "+err.Error(), 240)
 		}
+		if err == nil && !cancelled {
+			c.loginRejected = false
+		}
 		c.mu.Unlock()
 		if done != nil {
 			done()
@@ -224,6 +288,9 @@ func (c *Client) Logout(ctx context.Context) error {
 		return fmt.Errorf("dev tunnel cli is not installed")
 	}
 	_, err = c.run(ctx, path, "user", "logout")
+	if err == nil {
+		c.clearLoginRejected()
+	}
 	return err
 }
 

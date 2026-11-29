@@ -100,6 +100,19 @@ func TestSinglePortReconcilesStaleBindingAndStarts(t *testing.T) {
 			if len(ports) == 1 && ports[0].Number == 7676 && strings.Contains(string(args), "port ") {
 				t.Fatal("unchanged ports mutated", string(args))
 			}
+			shows := 0
+			for _, line := range strings.Split(string(args), "\n") {
+				if strings.HasPrefix(line, "show ") {
+					shows++
+				}
+			}
+			wantShows := 2
+			if len(ports) == 1 && ports[0].Number == 7676 {
+				wantShows = 1
+			}
+			if shows != wantShows {
+				t.Fatalf("show calls=%d want %d\n%s", shows, wantShows, args)
+			}
 			if !strings.Contains(saved.PublicURL, "7676") {
 				listed, _ := b.List()
 				if !strings.Contains(listed[0].PublicURL, "7676") {

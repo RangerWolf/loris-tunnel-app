@@ -530,3 +530,43 @@ exit 2
 		t.Fatal("inactive port allowed")
 	}
 }
+
+func TestHostUsesExistingPortsWithoutProbe(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "devtunnel")
+	argsFile := filepath.Join(dir, "args")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %q
+if [ "$1" = "show" ]; then
+  echo 'show was called' >&2
+  exit 1
+fi
+if [ "$1" = "host" ]; then
+  if [ "$#" -gt 2 ]; then
+    echo 'unexpected port update'
+    exit 1
+  fi
+  echo 'Connect via browser: https://abc-8080.usw3.devtunnels.ms'
+  echo 'Ready to accept connections for tunnel: abc.usw3'
+  while :; do sleep 1; done
+fi
+exit 2
+`, argsFile)
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	host := NewClient(binary).NewServiceHost("abc.usw3", []ServiceTarget{{Host: "127.0.0.1", Port: 8080, LocalPort: 8080}})
+	host.UseExistingPorts()
+	host.readyTimeout = 3 * time.Second
+	if err := host.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer host.Stop()
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(args)) != "host abc.usw3" {
+		t.Fatalf("unexpected CLI args: %s", args)
+	}
+}

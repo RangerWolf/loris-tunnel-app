@@ -198,6 +198,26 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.match(stale, /当前显示上次读取的数据/)
     assert.doesNotMatch(stale, /暂无 Tunnel ID/)
 
+    const auth = await renderToString(appFor(Dev, {
+      status: ready,
+      resources: { state: 'auth', detail: 'Login required. exit status 3', items: [{ id: 'kept-id', access: 'private', ports: [] }] },
+      tunnels: [
+        { id: 1, provider: 'devtunnel', autoStart: true, status: 'auth_required' },
+        { id: 2, provider: 'devtunnel', autoStart: true, manuallyStopped: true, status: 'stopped' },
+        { id: 3, provider: 'ssh', autoStart: true, status: 'stopped' },
+      ],
+    }))
+    assert.equal((auth.match(/登录已过期/g) || []).length, 2)
+    assert.match(auth, /登录完成后将自动启动 1 条隧道/)
+    assert.match(auth, /ada@github/)
+    assert.match(auth, /kept-id/)
+    assert.match(auth, /当前显示上次读取的数据/)
+    assert.match(auth, /重新登录/)
+    assert.doesNotMatch(auth, /Login required|exit status|账号操作|已登录/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?刷新/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?\+ 新建 ID/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?删除 Tunnel ID/)
+
     const signedOut = await renderToString(appFor(Dev, {
       status: { installed: true, accountState: 'signed_out' },
       resources: { state: 'ready', detail: '', items: [{ id: 'cached-secret-id', access: 'public', ports: [] }] },

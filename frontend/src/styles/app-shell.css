@@ -1928,9 +1928,12 @@
   max-width: 100%;
 }
 
-.tunnels-table-wrap {
-  overflow-x: auto !important;
-  overflow-y: visible !important;
+/* visible is computed back to auto when overflow-x is auto, which made this
+   wrapper a vertical scroller and flashed a scrollbar while the page scrolled. */
+.table-responsive.tunnels-table-wrap {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 1px;
 }
 
 .tunnels-table-wrap .tunnel-action-menu .dropdown-menu {

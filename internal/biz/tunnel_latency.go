@@ -14,14 +14,12 @@ import (
 
 // Latency is sampled independently of runtime readiness and never changes it.
 type publicLatency struct {
-	run     tunnelRuntime
-	cancel  context.CancelFunc
-	url     string
-	state   string
-	ms      int64
-	checked string
-	code    int
-	detail  string
+	run        tunnelRuntime
+	cancel     context.CancelFunc
+	url        string
+	generation uint64
+	failures   int
+	latencyResult
 }
 
 type latencyResult struct {
@@ -30,6 +28,24 @@ type latencyResult struct {
 	code    int
 	detail  string
 	checked string
+}
+
+// Caller holds b.mu once the sample has been registered.
+func (s *publicLatency) reset(target string) {
+	s.url = target
+	s.generation++
+	s.failures = 0
+	s.latencyResult = latencyResult{state: "measuring"}
+}
+
+func (s *publicLatency) record(result latencyResult) {
+	s.latencyResult = result
+	switch result.state {
+	case "timeout", "failed":
+		s.failures = min(s.failures+1, 2)
+	default:
+		s.failures = 0
+	}
 }
 
 func latencyTarget(raw string) string {
@@ -153,7 +169,7 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	sample := &publicLatency{run: run, cancel: cancel, state: "measuring"}
+	sample := &publicLatency{run: run, cancel: cancel, latencyResult: latencyResult{state: "measuring"}}
 	b.mu.Lock()
 	if b.runs[t.ID] != run {
 		b.mu.Unlock()
@@ -175,7 +191,7 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 		defer tick.Stop()
 		var pending chan latencyResult
 		var requestCancel context.CancelFunc
-		var requestedURL string
+		var generation, requestedGeneration uint64
 		var next time.Time
 		defer func() {
 			if requestCancel != nil {
@@ -192,12 +208,10 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 				return
 			}
 			if target != sample.url {
-				sample.url = target
-				sample.state = "measuring"
-				sample.ms = 0
-				sample.checked = ""
-				sample.code = 0
-				sample.detail = ""
+				sample.reset(target)
+			}
+			if generation != sample.generation {
+				generation = sample.generation
 				next = time.Time{}
 				if requestCancel != nil {
 					requestCancel()
@@ -210,7 +224,7 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 			if !private && target != "" && pending == nil && !time.Now().Before(next) {
 				requestCtx, stop := context.WithCancel(ctx)
 				requestCancel = stop
-				requestedURL = target
+				requestedGeneration = generation
 				pending = make(chan latencyResult, 1)
 				output := pending
 				go func() {
@@ -232,12 +246,8 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 				requestCancel = nil
 				pending = nil
 				b.mu.Lock()
-				if b.runs[t.ID] == run && b.publicLatency[t.ID] == sample && sample.url == requestedURL && latencyTarget(source.PublicURL()) == requestedURL {
-					sample.state = result.state
-					sample.ms = result.ms
-					sample.checked = result.checked
-					sample.code = result.code
-					sample.detail = result.detail
+				if b.runs[t.ID] == run && b.publicLatency[t.ID] == sample && sample.generation == requestedGeneration && sample.url == latencyTarget(source.PublicURL()) {
+					sample.record(result)
 					next = time.Now().Add(30 * time.Second)
 				}
 				b.mu.Unlock()
@@ -268,6 +278,7 @@ func (b *TunnelBiz) attachPublicLatency(t *model.Tunnel, run tunnelRuntime) {
 	if !ok || sample.url != latencyTarget(source.PublicURL()) {
 		return
 	}
+	t.ProbeWarning = t.ProviderName() == model.ProviderDevTunnel && sample.failures >= 2
 	t.LatencyMs = sample.ms
 	t.LatencyState = sample.state
 	t.LatencyCheckedAt = sample.checked

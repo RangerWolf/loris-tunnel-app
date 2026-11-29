@@ -182,6 +182,7 @@ let devTunnelResourceCacheAt = 0
 let devTunnelResourceSeq = 0
 let devTunnelInspectSeq = 0
 let devTunnelStatusAt = 0
+let devTunnelStatusRevision = 0
 let devTunnelStatusRequest = null
 const cloudflareStatus = ref({ checking: true })
 const cloudflareBusy = ref('')
@@ -212,7 +213,7 @@ const cloudSyncBannerIcons = {
   conflict: 'bi-exclamation-triangle',
   update_available: 'bi-info-circle',
 }
-let stopCloudStatus, stopCloudApplied, stopDevTunnelLogin, stopDevTunnelLoginProgress, stopCloudflareLogin, stopCloudflareLoginProgress
+let stopCloudStatus, stopCloudApplied, stopDevTunnelLogin, stopDevTunnelLoginProgress, stopDevTunnelAccount, stopCloudflareLogin, stopCloudflareLoginProgress
 let devTunnelLoginPoll = null
 let devTunnelLoginPollInFlight = false
 let cloudflareLoginPoll = null
@@ -1090,12 +1091,26 @@ async function refreshDevTunnelStatus(force = true) {
   }
 }
 
+function applyDevTunnelStatus(status) {
+  const previous = devTunnelStatus.value
+  const next = { ...previous, ...status, checking: false }
+  if (status.accountState === 'unknown' && previous.accountState) {
+    next.accountState = previous.accountState
+    next.accountLabel = previous.accountLabel
+  }
+  devTunnelStatus.value = next
+  devTunnelStatusAt = Date.now()
+  devTunnelStatusRevision++
+}
+
 async function fetchDevTunnelStatus() {
+  const revision = devTunnelStatusRevision
   devTunnelStatus.value = { ...devTunnelStatus.value, checking: true }
   try {
-    devTunnelStatus.value = await GetDevTunnelStatus()
-    devTunnelStatusAt = Date.now()
+    const status = await GetDevTunnelStatus()
+    if (revision === devTunnelStatusRevision) applyDevTunnelStatus(status)
   } catch (err) {
+    if (revision !== devTunnelStatusRevision) return
     devTunnelStatus.value = {
       ...(devTunnelStatus.value || {}),
       accountState: devTunnelStatus.value?.accountState || 'unknown',
@@ -1105,6 +1120,13 @@ async function fetchDevTunnelStatus() {
     devTunnelStatus.value = { ...devTunnelStatus.value, checking: false }
   }
 }
+
+watch(
+  () => tunnels.value.filter(tunnel => tunnel.provider === 'devtunnel' && tunnel.status === 'auth_required').map(tunnel => tunnel.id).join(','),
+  (waiting, previous) => {
+    if (waiting && waiting !== previous) void refreshDevTunnelStatus()
+  }
+)
 
 async function loadDevTunnelResources(force = false) {
   if (devTunnelListRequest) {
@@ -1139,6 +1161,9 @@ async function fetchDevTunnelResources(force) {
     } else {
       devTunnelResources.state = result?.state || 'error'
       devTunnelResources.detail = result?.detail || ''
+      if (result?.state === 'auth' && devTunnelStatus.value?.accountState !== 'expired') {
+        void refreshDevTunnelStatus()
+      }
     }
   } catch (err) {
     if (seq !== devTunnelResourceSeq) return
@@ -1740,6 +1765,14 @@ watch(
   () => `${devTunnelStatus.value?.accountState || ''}|${devTunnelStatus.value?.accountLabel || ''}`,
   (next, prev) => {
     if (!prev || prev === next) return
+    const prevSplit = prev.indexOf('|')
+    const nextSplit = next.indexOf('|')
+    const prevState = prev.slice(0, prevSplit)
+    const prevLabel = prev.slice(prevSplit + 1)
+    const nextState = next.slice(0, nextSplit)
+    const nextLabel = next.slice(nextSplit + 1)
+    // The same account losing its token keeps the last Tunnel ID list.
+    if (prevLabel === nextLabel && prevState === 'signed_in' && nextState === 'expired') return
     ++devTunnelCacheEpoch
     ++devTunnelResourceSeq
     ++devTunnelDetailSeq
@@ -1832,11 +1865,13 @@ async function pollDevTunnelLogin() {
 }
 
 async function finishDevTunnelLogin() {
+  const loggingIn = !!devTunnelStatus.value?.loginInProgress || String(devTunnelBusy.value).startsWith('login:')
   await refreshDevTunnelStatus()
   const status = devTunnelStatus.value || {}
   if (!status.loginInProgress) {
     if (!String(devTunnelBusy.value).startsWith('logout')) devTunnelBusy.value = ''
     stopDevTunnelLoginPoll()
+    if (loggingIn && status.accountState === 'signed_in') await loadStateFromBackend({ silent: true })
   }
 }
 
@@ -3698,6 +3733,10 @@ onMounted(async () => {
   stopDevTunnelLogin = EventsOn('devtunnel:login', () => {
     void finishDevTunnelLogin()
   })
+  stopDevTunnelAccount = EventsOn('devtunnel:account', (status) => {
+    if (!status || status.loginInProgress || String(devTunnelBusy.value).startsWith('login')) return
+    applyDevTunnelStatus(status)
+  })
   stopCloudflareLogin = EventsOn('cloudflare:login', () => {
     void finishCloudflareLogin()
   })
@@ -3728,6 +3767,7 @@ onMounted(async () => {
   const platform = typeof navigator !== 'undefined' ? navigator.platform || 'unknown' : 'unknown'
   trackAppStart(appMeta.version, platform)
   await loadStateFromBackend()
+  if (runningTunnels.value.some(tunnel => tunnel.provider === 'devtunnel')) void refreshDevTunnelStatus(false)
   void loadDevTunnelResources(false)
   stateSyncTimer = window.setInterval(syncStateSilently, STATE_SYNC_INTERVAL_MS)
   try {
@@ -3770,6 +3810,7 @@ onBeforeUnmount(() => {
   stopCloudApplied?.()
   stopDevTunnelLogin?.()
   stopDevTunnelLoginProgress?.()
+  stopDevTunnelAccount?.()
   stopCloudflareLogin?.()
   stopCloudflareLoginProgress?.()
   stopDevTunnelLoginPoll()
@@ -3882,6 +3923,7 @@ function closeTunnelModal() {
           </div>
           <OverviewPage
             v-if="activePage === 'overview'"
+            :dev-tunnel-account-state="devTunnelStatus.accountState || ''"
             :tunnels="tunnels"
             :total-tunnels="totalTunnels"
             :running-tunnels="runningTunnels"
@@ -3970,6 +4012,7 @@ function closeTunnelModal() {
 
           <TunnelsPage
             v-if="activePage === 'tunnels'"
+            :dev-tunnel-account-state="devTunnelStatus.accountState || ''"
             :tunnels="filteredTunnels"
             :pending-tunnel-actions="pendingTunnelActions"
             :groups="tunnelGroups"

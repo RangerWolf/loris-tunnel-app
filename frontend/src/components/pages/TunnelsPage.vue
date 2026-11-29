@@ -1,7 +1,7 @@
 <script setup>
 import { devTunnelReconnectText } from '../../utils/devtunnel-reconnect'
 import { frpState, frpAddress } from '../../utils/frp'
-import { latencyLabel, latencyTitle, formatLatencyLabel } from '../../utils/tunnel-latency'
+import { latencyLabel, latencyTitle, formatLatencyLabel, devTunnelWarning } from '../../utils/tunnel-latency'
 import IconActionButton from '../common/IconActionButton.vue'
 import CopyIconButton from '../common/CopyIconButton.vue'
 import SoftActionButton from '../common/SoftActionButton.vue'
@@ -11,6 +11,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
+  devTunnelAccountState: { type: String, default: '' },
   pendingTunnelActions: {
     type: Map,
     required: true
@@ -816,7 +817,9 @@ function onActionSelect(event, action, tunnel, payload = null) {
               </td>
               <td class="tunnel-status-cell">
                 <div class="tunnel-status-wrap">
+                  <span v-if="devTunnelWarning(entry.tunnel, devTunnelAccountState)" class="status-badge error">{{ $t('app.tunnels.status.error') }}</span>
                   <span
+                    v-else
                     class="status-badge"
                     :class="[getStatusBadgeClass(badgeStatus(entry.tunnel)), { 'status-badge-expandable': canToggleErrorDetails(entry.tunnel) }]"
                     :role="canToggleErrorDetails(entry.tunnel) ? 'button' : undefined"

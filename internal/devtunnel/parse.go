@@ -90,7 +90,8 @@ func firstURL(line string) string {
 func accountFromStatus(text string) string {
 	lower := strings.ToLower(text)
 	switch {
-	case strings.Contains(lower, "expired"):
+	case lower == "expired", strings.Contains(lower, "token expired"), strings.Contains(lower, "login expired"),
+		strings.Contains(lower, "token has expired"), strings.Contains(lower, "login has expired"):
 		return "expired"
 	case strings.Contains(lower, "not logged"), strings.Contains(lower, "logged out"), strings.Contains(lower, "signed out"):
 		return "signed_out"

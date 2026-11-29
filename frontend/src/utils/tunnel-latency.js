@@ -4,7 +4,8 @@ export function latencyLabel(tunnel, t, format) {
     return tunnel.latencyMs > 0 ? format(tunnel.latencyMs) : t('app.tunnels.latency.measuring')
   }
   if (tunnel.latencyState === 'ok' && tunnel.latencyMs > 0) return format(tunnel.latencyMs)
-  const states = { timeout: 'timeout', failed: 'failed', auth_required: 'authRequired', restricted: 'restricted' }
+  if (tunnel.latencyState === 'timeout' || tunnel.latencyState === 'failed') return '—'
+  const states = { auth_required: 'authRequired', restricted: 'restricted' }
   return t(`app.tunnels.latency.${states[tunnel.latencyState] || 'measuring'}`)
 }
 
@@ -19,6 +20,11 @@ export function latencyTitle(tunnel, t) {
     if (!Number.isNaN(date.getTime())) lines.push(`${t('app.tunnels.latency.checkedAt')}: ${date.toLocaleString()}`)
   }
   return lines.join('\n')
+}
+
+export function devTunnelWarning(tunnel, accountState) {
+  if (tunnel.provider !== 'devtunnel' || tunnel.status !== 'running') return false
+  return accountState === 'expired' || accountState === 'signed_out' || Boolean(tunnel.publicProbeWarning)
 }
 
 export function formatLatencyLabel(latencyMs) {

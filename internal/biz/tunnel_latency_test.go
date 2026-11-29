@@ -175,6 +175,34 @@ func TestPublicLatencyLifecycle(t *testing.T) {
 	}
 }
 
+func TestDevTunnelPublicProbeWarning(t *testing.T) {
+	b := NewTunnelBiz(nil)
+	run := &probeTestRuntime{url: "https://public.example.test", done: make(chan struct{})}
+	sample := &publicLatency{run: run}
+	sample.reset(run.url)
+	b.runs[1] = run
+	b.publicLatency[1] = sample
+	assertWarning := func(want bool) {
+		t.Helper()
+		item := model.Tunnel{ID: 1, Provider: model.ProviderDevTunnel, Status: "running"}
+		b.attachPublicLatency(&item, run)
+		if item.ProbeWarning != want || item.Status != "running" {
+			t.Fatalf("warning=%t, status=%s", item.ProbeWarning, item.Status)
+		}
+	}
+	sample.record(latencyResult{state: "timeout"})
+	assertWarning(false)
+	sample.record(latencyResult{state: "failed"})
+	assertWarning(true)
+	sample.record(latencyResult{state: "ok", ms: 5, code: http.StatusServiceUnavailable})
+	assertWarning(false)
+	sample.record(latencyResult{state: "timeout"})
+	sample.record(latencyResult{state: "timeout"})
+	assertWarning(true)
+	run.setURL("https://changed.example.test")
+	assertWarning(false)
+}
+
 func TestPrivateDevTunnelDoesNotProbe(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))

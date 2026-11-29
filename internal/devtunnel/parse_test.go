@@ -39,9 +39,11 @@ func TestClassifyLoginLine(t *testing.T) {
 }
 
 func TestParseAccountQueryFailureStaysUnknown(t *testing.T) {
-	state, _, _ := ParseAccount("", errString("dial timeout"))
-	if state != "unknown" {
-		t.Fatal(state)
+	for _, output := range []string{"", "connection deadline expired", `{"status":"connection deadline expired"}`} {
+		state, _, _ := ParseAccount(output, errString("dial timeout"))
+		if state != "unknown" {
+			t.Fatalf("%q: %s", output, state)
+		}
 	}
 }
 

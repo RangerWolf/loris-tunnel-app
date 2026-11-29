@@ -39,24 +39,30 @@ type Host struct {
 	targetPort int
 	targets    []ServiceTarget
 
-	mu           sync.Mutex
-	cmd          *exec.Cmd
-	url          string
-	err          error
-	ready        chan struct{}
-	done         chan struct{}
-	readyOnce    sync.Once
-	doneOnce     sync.Once
-	cancel       context.CancelFunc
-	stopping     bool
-	started      bool
-	events       chan forward.RuntimeEvent
-	readyTimeout time.Duration
-	retryDelay   time.Duration
-	stableWindow time.Duration
-	jitter       func(time.Duration) time.Duration
-	readyAt      time.Time
-	recoveryAt   time.Time
+	mu            sync.Mutex
+	cmd           *exec.Cmd
+	url           string
+	err           error
+	ready         chan struct{}
+	done          chan struct{}
+	readyOnce     sync.Once
+	doneOnce      sync.Once
+	cancel        context.CancelFunc
+	stopping      bool
+	started       bool
+	events        chan forward.RuntimeEvent
+	readyTimeout  time.Duration
+	retryDelay    time.Duration
+	stableWindow  time.Duration
+	jitter        func(time.Duration) time.Duration
+	readyAt       time.Time
+	recoveryAt    time.Time
+	existingPorts bool
+}
+
+// UseExistingPorts hosts the tunnel without -p. Call it before Start when the remote port already matches.
+func (h *Host) UseExistingPorts() {
+	h.existingPorts = true
 }
 
 func (c *Client) NewHost(tunnelID, targetHost string, targetPort int) *Host {
@@ -198,11 +204,18 @@ func (h *Host) supervise(ctx context.Context) {
 	var hostIDs []string
 	connectedBefore := false
 	hostConfigured := false
+	if h.existingPorts {
+		slog.Info("dev tunnel host existing ports", "tunnel_id", h.tunnelID)
+	}
 	for {
 		var ready atomic.Bool
 		var attemptErr error
 		if hostConfigured {
 			detail := h.client.GetResource(ctx, h.tunnelID)
+			if detail.State == ResourceAuth {
+				h.setErr(errors.New(loginRequiredDetail))
+				return
+			}
 			if detail.State != ResourceReady {
 				attemptErr = fmt.Errorf("cannot inspect existing tunnel ports (%s): %s", detail.State, hostDiagnosticText(detail.Detail))
 				if !connectedBefore || detail.State != ResourceNetwork {
@@ -228,10 +241,14 @@ func (h *Host) supervise(ctx context.Context) {
 			}
 		}
 		err := attemptErr
+		direct := h.existingPorts && !hostConfigured
 		if err == nil {
-			err = h.runOnce(ctx, &ready, owner, hostConfigured)
+			err = h.runOnce(ctx, &ready, owner, hostConfigured || direct)
 		}
-		if !hostConfigured && !ready.Load() && err != nil && strings.Contains(err.Error(), "Batch update of ports is not supported") {
+		if direct && ready.Load() {
+			hostConfigured = true
+		}
+		if !hostConfigured && !direct && !ready.Load() && err != nil && strings.Contains(err.Error(), "Batch update of ports is not supported") {
 			hostConfigured = true
 			continue
 		}
@@ -253,6 +270,9 @@ func (h *Host) supervise(ctx context.Context) {
 			return
 		}
 		if !connectedBefore || !retryableHostError(err) {
+			if hostFailureKind(err) == "auth" {
+				h.client.noteLoginRejected(ResourceAuth)
+			}
 			h.setErr(err)
 			return
 		}

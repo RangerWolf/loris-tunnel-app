@@ -54,8 +54,13 @@ const { t } = useI18n()
 const cliMaintenanceOpen = ref(false)
 
 const accountState = computed(() => props.status?.accountState || 'unknown')
+const resourceState = computed(() => props.resources?.state || 'idle')
+const loginState = computed(() => {
+  if (resourceState.value === 'auth' || accountState.value === 'expired') return 'expired'
+  return accountState.value
+})
 const loginKind = computed(() => (String(props.busy).startsWith('login:') ? String(props.busy).slice(6) : ''))
-const loginBusy = computed(() => accountState.value !== 'signed_in' && (props.status?.loginInProgress || (loginKind.value !== '' && loginKind.value !== 'cancel')))
+const loginBusy = computed(() => loginState.value !== 'signed_in' && (props.status?.loginInProgress || (loginKind.value !== '' && loginKind.value !== 'cancel')))
 const installLabel = computed(() => t(props.status?.installed ? 'app.providers.finishingInstall' : 'app.providers.installing'))
 const initialChecking = computed(() => props.status?.checking && typeof props.status?.installed !== 'boolean')
 const cliStatusText = computed(() => {
@@ -88,14 +93,14 @@ const accountBadge = computed(() => {
   if (initialChecking.value) return t('app.providers.checking')
   if (props.busy === 'logout') return t('app.providers.signingOut')
   if (loginBusy.value) return t('app.providers.signingIn')
-  if (accountState.value === 'signed_in') return t('app.providers.signedIn')
-  if (accountState.value === 'expired') return t('app.providers.expired')
-  if (accountState.value === 'signed_out') return t('app.providers.signedOut')
+  if (loginState.value === 'signed_in') return t('app.providers.signedIn')
+  if (loginState.value === 'expired') return t('app.providers.expired')
+  if (loginState.value === 'signed_out') return t('app.providers.signedOut')
   return t('app.providers.unknown')
 })
 const accountValue = computed(() => {
   if (!props.status?.installed || loginBusy.value || props.busy === 'logout') return ''
-  if (accountState.value === 'signed_in') return props.status?.accountLabel || ''
+  if (loginState.value === 'signed_in' || loginState.value === 'expired') return props.status?.accountLabel || ''
   return ''
 })
 const accountMenuItems = computed(() => [{
@@ -104,8 +109,8 @@ const accountMenuItems = computed(() => [{
   disabled: controlsLocked.value,
 }])
 const items = computed(() => props.resources?.items || [])
-const resourceState = computed(() => props.resources?.state || 'idle')
-const signedIn = computed(() => accountState.value === 'signed_in')
+const signedIn = computed(() => loginState.value === 'signed_in')
+const showRows = computed(() => signedIn.value || (loginState.value === 'expired' && items.value.length > 0))
 const visibleItems = computed(() => {
   const query = String(props.searchQuery || '').trim().toLowerCase()
   if (!query) return items.value
@@ -115,15 +120,23 @@ const visibleItems = computed(() => {
   })
 })
 const totalCount = computed(() => {
-  if (!signedIn.value) return null
+  if (!showRows.value) return null
   if (resourceState.value === 'ready' || items.value.length) return items.value.length
   return null
 })
 const showReading = computed(() => signedIn.value && !items.value.length && (resourceState.value === 'loading' || resourceState.value === 'idle'))
-const showResourceError = computed(() => signedIn.value && !['ready', 'idle', 'loading'].includes(resourceState.value))
+const showResourceError = computed(() => {
+  if (loginState.value === 'expired') return items.value.length > 0
+  return signedIn.value && !['ready', 'idle', 'loading'].includes(resourceState.value)
+})
 const showEmpty = computed(() => signedIn.value && resourceState.value === 'ready' && !items.value.length)
-const showNoMatch = computed(() => signedIn.value && items.value.length > 0 && !visibleItems.value.length)
+const showNoMatch = computed(() => showRows.value && items.value.length > 0 && !visibleItems.value.length)
 const canCreate = computed(() => signedIn.value && props.status?.installed === true && props.resourceBusy !== 'create')
+const resumeCount = computed(() => (props.tunnels || []).filter((tunnel) => {
+  if ((tunnel?.provider || 'ssh') !== 'devtunnel' || tunnel?.manuallyStopped) return false
+  if (['running', 'busy', 'reconnecting'].includes(tunnel?.status)) return false
+  return !!tunnel?.autoStart || tunnel?.status === 'auth_required'
+}).length)
 
 const createOpen = ref(false)
 const createAccess = ref('private')
@@ -295,7 +308,7 @@ function resourceMenuItems(item) {
     { key: 'details', label: t('app.providers.resourceActions.details') },
     { key: 'copy', label: copiedId.value === item.id ? t('app.providers.copiedId') : t('app.providers.resourceActions.copyId') },
     { key: 'create', label: t('app.providers.resourceActions.useId') },
-    { key: 'delete', label: t('app.providers.resourceActions.deleteId'), danger: true, separatorBefore: true },
+    { key: 'delete', label: t('app.providers.resourceActions.deleteId'), danger: true, separatorBefore: true, disabled: !signedIn.value },
   ]
 }
 
@@ -354,11 +367,12 @@ function onAccountAction(key) {
           </div>
           <p v-if="phaseNote" class="provider-summary-note">{{ phaseNote }}</p>
           <p v-else-if="status.loginError" class="provider-summary-note">{{ status.loginError }}</p>
-          <p v-else-if="status.installed && accountState === 'unknown' && status.detail" class="provider-summary-note">{{ status.detail }}</p>
+          <p v-else-if="status.installed && loginState === 'unknown' && status.detail" class="provider-summary-note">{{ status.detail }}</p>
+          <p v-else-if="(loginState === 'expired' || loginState === 'signed_out') && resumeCount" class="provider-summary-note">{{ t('app.providers.resumeAfterLogin', { count: resumeCount }) }}</p>
         </div>
         <div v-if="status.installed" class="provider-summary-actions">
           <ProviderRowActions
-            v-if="accountState === 'signed_in' && !loginBusy"
+            v-if="loginState === 'signed_in' && !loginBusy"
             trigger="text"
             :menu-label="t('app.providers.resourceActions.accountMenu')"
             :items="accountMenuItems"
@@ -367,7 +381,7 @@ function onAccountAction(key) {
           <template v-else>
             <button type="button" class="btn btn-sm btn-primary provider-tool-btn" :disabled="controlsLocked || loginBusy" @click="emit('login', 'github')">
               <i v-if="loginKind === 'github'" class="bi bi-arrow-repeat devtunnel-spin" aria-hidden="true" />
-              {{ loginKind === 'github' ? t('app.providers.signingIn') : accountState === 'expired' ? t('app.providers.reauth') : t('app.providers.signInGitHub') }}
+              {{ loginKind === 'github' ? t('app.providers.signingIn') : loginState === 'expired' ? t('app.providers.reauth') : t('app.providers.signInGitHub') }}
             </button>
             <button type="button" class="btn btn-sm btn-outline-primary provider-tool-btn" :disabled="controlsLocked || loginBusy" @click="emit('login', 'microsoft')">
               <i v-if="loginKind === 'microsoft'" class="bi bi-arrow-repeat devtunnel-spin" aria-hidden="true" />
@@ -388,7 +402,7 @@ function onAccountAction(key) {
       <ProviderResourceToolbar
         :title="t('app.providers.resources.tunnelIds')"
         :total-count="totalCount"
-        :visible-count="signedIn ? visibleItems.length : 0"
+        :visible-count="showRows ? visibleItems.length : 0"
         :search-query="searchQuery"
         :search-placeholder="t('app.providers.resources.searchResources')"
         @update-search-query="emit('update-search-query', $event)"
@@ -402,11 +416,11 @@ function onAccountAction(key) {
         </template>
       </ProviderResourceToolbar>
         <p v-if="showResourceError" class="provider-state">
-          {{ resources.detail || t('app.providers.loadFailed') }}
-          <button type="button" class="btn btn-link btn-sm devtunnel-inline-action" @click="emit('refresh-resources')">{{ t('app.providers.retry') }}</button>
+          {{ loginState === 'expired' ? t('app.providers.expired') : (resources.detail || t('app.providers.loadFailed')) }}
+          <button type="button" class="btn btn-link btn-sm devtunnel-inline-action" :disabled="!signedIn" @click="emit('refresh-resources')">{{ t('app.providers.retry') }}</button>
           <span v-if="items.length">{{ t('app.providers.resources.stale') }}</span>
         </p>
-        <div class="provider-table-wrap" :class="{ 'provider-table-empty': !signedIn || !visibleItems.length }">
+        <div class="provider-table-wrap" :class="{ 'provider-table-empty': !showRows || !visibleItems.length }">
           <table class="table align-middle mb-0 provider-table provider-dev-table">
             <colgroup>
               <col class="provider-col-id" />
@@ -433,8 +447,8 @@ function onAccountAction(key) {
                   {{ t('app.providers.checking') }}
                 </td>
               </tr>
-              <tr v-else-if="!signedIn">
-                <td colspan="6" class="provider-state-cell" role="status">{{ t('app.providers.signInToList') }}</td>
+              <tr v-else-if="!showRows">
+                <td colspan="6" class="provider-state-cell" role="status">{{ loginState === 'expired' ? t('app.providers.expired') : t('app.providers.signInToList') }}</td>
               </tr>
               <tr v-else-if="showReading">
                 <td colspan="6" class="provider-state-cell" role="status">
@@ -453,7 +467,7 @@ function onAccountAction(key) {
                   </button>
                 </td>
               </tr>
-              <tr v-for="item in (signedIn ? visibleItems : [])" :key="item.id">
+              <tr v-for="item in (showRows ? visibleItems : [])" :key="item.id">
                 <td><TooltipText :text="item.id" class-name="cell-ellipsis provider-main" /></td>
                 <td><TooltipText :text="regionText(item.id)" class-name="cell-ellipsis" /></td>
                 <td class="provider-port-cell">

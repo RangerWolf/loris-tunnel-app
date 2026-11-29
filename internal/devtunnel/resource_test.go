@@ -2,9 +2,12 @@ package devtunnel
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseResourceListQualifiesClusterAndPorts(t *testing.T) {
@@ -100,9 +103,9 @@ func TestMatchPort(t *testing.T) {
 }
 
 func TestClassifyCLIFailure(t *testing.T) {
-	state, _ := classifyCLIFailure("Login required.", errString("exit status 1"))
-	if state != ResourceAuth {
-		t.Fatal(state)
+	state, detail := classifyCLIFailure("Login required.", errString("exit status 3"))
+	if state != ResourceAuth || detail == "" || strings.Contains(detail, "exit status") {
+		t.Fatalf("state=%s detail=%s", state, detail)
 	}
 	state, _ = classifyCLIFailure("Tunnel not found", errString("exit status 1"))
 	if state != ResourceNotFound {
@@ -189,6 +192,152 @@ exit 1
 		if result.Items[i].Access != want {
 			t.Fatalf("item %d: %+v", i, result.Items[i])
 		}
+	}
+}
+
+func writeDevTunnelScript(t *testing.T, script string) string {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), "devtunnel")
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+const signedInUserScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "Tunnel CLI version: 1.0.0"
+  exit 0
+fi
+if [ "$1 $2" = "user show" ]; then
+  echo '{"status":"Logged in","provider":"github","username":"RangerWolf"}'
+  exit 0
+fi
+if [ "$1 $2" = "user login" ]; then
+  exit 0
+fi
+if [ "$1" = "list" ]; then
+  echo '[]'
+  exit 0
+fi
+echo "Login required." >&2
+exit 3
+`
+
+func TestInspectKeepsLabelWhenListRejectedLogin(t *testing.T) {
+	script := strings.Replace(signedInUserScript, "echo '[]'\n  exit 0", "echo 'Login required.' >&2\n  exit 3", 1)
+	client := NewClient(writeDevTunnelScript(t, script))
+	list := client.ListResources(context.Background())
+	if list.State != ResourceAuth || strings.Contains(list.Detail, "exit status") {
+		t.Fatalf("%+v", list)
+	}
+	status, err := client.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.AccountState != "expired" || status.AccountLabel != "RangerWolf · github" {
+		t.Fatalf("%+v", status)
+	}
+}
+
+func TestListReadyClearsRejectedLogin(t *testing.T) {
+	client := NewClient(writeDevTunnelScript(t, signedInUserScript))
+	client.loginRejected = true
+	list := client.ListResources(context.Background())
+	if list.State != ResourceReady {
+		t.Fatalf("%+v", list)
+	}
+	status, err := client.Inspect(context.Background())
+	if err != nil || status.AccountState != "signed_in" || status.AccountLabel != "RangerWolf · github" {
+		t.Fatalf("err=%v status=%+v", err, status)
+	}
+}
+
+func TestLoginSuccessClearsRejectedLogin(t *testing.T) {
+	client := NewClient(writeDevTunnelScript(t, signedInUserScript))
+	client.loginRejected = true
+	done := make(chan struct{})
+	if err := client.StartLogin("github", nil, func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("login did not finish")
+	}
+	status, err := client.Inspect(context.Background())
+	if err != nil || status.AccountState != "signed_in" || status.AccountLabel != "RangerWolf · github" {
+		t.Fatalf("err=%v status=%+v", err, status)
+	}
+}
+
+func TestCancelLoginKeepsRejectedLogin(t *testing.T) {
+	script := strings.Replace(signedInUserScript, "if [ \"$1 $2\" = \"user login\" ]; then\n  exit 0", "if [ \"$1 $2\" = \"user login\" ]; then\n  sleep 30\n  exit 0", 1)
+	client := NewClient(writeDevTunnelScript(t, script))
+	client.loginRejected = true
+	done := make(chan struct{})
+	if err := client.StartLogin("github", nil, func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	client.CancelLogin()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled login did not finish")
+	}
+	status, err := client.Inspect(context.Background())
+	if err != nil || status.AccountState != "expired" || status.AccountLabel != "RangerWolf · github" {
+		t.Fatalf("err=%v status=%+v", err, status)
+	}
+}
+
+func TestInspectCachesCLIVersion(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "devtunnel")
+	logPath := filepath.Join(dir, "args.log")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$1" >> %q
+if [ "$1" = "--version" ]; then
+  echo "Tunnel CLI version: 1.0.0"
+  exit 0
+fi
+if [ "$1 $2" = "user show" ]; then
+  echo '{"status":"Logged in","provider":"github","username":"RangerWolf"}'
+  exit 0
+fi
+exit 1
+`, logPath)
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(binary)
+	for i := 0; i < 2; i++ {
+		status, err := client.Inspect(context.Background())
+		if err != nil || status.Version != "1.0.0" || status.AccountState != "signed_in" {
+			t.Fatalf("inspect %d err=%v status=%+v", i, err, status)
+		}
+	}
+	if err := os.Chtimes(binary, time.Now().Add(2*time.Second), time.Now().Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Inspect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, users := 0, 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		switch line {
+		case "--version":
+			versions++
+		case "user":
+			users++
+		}
+	}
+	if versions != 2 || users != 3 {
+		t.Fatalf("version=%d user=%d\n%s", versions, users, raw)
 	}
 }
 

@@ -29,17 +29,18 @@ type devServiceSession struct {
 
 // One service owns its row lifecycle; the session owns the single CLI process.
 type devServiceRuntime struct {
-	biz       *TunnelBiz
-	key       string
-	id        int
-	target    devtunnel.ServiceTarget
-	done      chan struct{}
-	events    chan forward.RuntimeEvent
-	mu        sync.Mutex
-	url       string
-	err       error
-	reconnect *model.ReconnectInfo
-	closed    bool // guarded by devSessionMu
+	biz        *TunnelBiz
+	key        string
+	id         int
+	target     devtunnel.ServiceTarget
+	portsReady bool
+	done       chan struct{}
+	events     chan forward.RuntimeEvent
+	mu         sync.Mutex
+	url        string
+	err        error
+	reconnect  *model.ReconnectInfo
+	closed     bool // guarded by devSessionMu
 }
 
 func (r *devServiceRuntime) Done() <-chan struct{}               { return r.done }
@@ -173,6 +174,11 @@ func (b *TunnelBiz) restartDevSession(ctx context.Context, session *devServiceSe
 	} else {
 		host = b.dev.NewServiceHost(session.key, targets)
 	}
+	if devHostShouldUseExistingPorts(session) {
+		if existing, ok := host.(interface{ UseExistingPorts() }); ok {
+			existing.UseExistingPorts()
+		}
+	}
 	session.host = host
 	stopOnCancel := context.AfterFunc(ctx, func() { _ = host.Stop() })
 	err := host.Start()
@@ -218,6 +224,18 @@ func (b *TunnelBiz) restartDevSession(ctx context.Context, session *devServiceSe
 	generation := session.generation
 	go b.watchDevSession(session, host, generation)
 	return nil
+}
+
+func devHostShouldUseExistingPorts(session *devServiceSession) bool {
+	if len(session.members) == 0 {
+		return false
+	}
+	for _, member := range session.members {
+		if !member.portsReady {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *TunnelBiz) failDevSession(session *devServiceSession, err error) {

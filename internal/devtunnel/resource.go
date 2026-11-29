@@ -17,6 +17,7 @@ const (
 	ResourcePermission  = "permission"
 	ResourceError       = "error"
 	ResourceUnavailable = "unavailable"
+	loginRequiredDetail = "login required"
 )
 
 // ErrNoPorts means the remote tunnel exists and has no port yet.
@@ -124,6 +125,7 @@ func (c *Client) ListResources(ctx context.Context) ResourceList {
 	}
 	out, err := c.run(ctx, path, "list", "-j")
 	if state, detail := classifyCLIFailure(out, err); state != "" {
+		c.noteLoginRejected(state)
 		return ResourceList{State: state, Detail: detail, Items: []Resource{}}
 	}
 	if err != nil {
@@ -135,6 +137,8 @@ func (c *Client) ListResources(ctx context.Context) ResourceList {
 	}
 	// List summaries may omit ports and access. Fill missing fields with bounded concurrency.
 	var pending sync.WaitGroup
+	var authMu sync.Mutex
+	authSeen := false
 	slots := make(chan struct{}, 4)
 	for i := range items {
 		if items[i].PortsKnown && items[i].Access != "unknown" {
@@ -153,6 +157,11 @@ func (c *Client) ListResources(ctx context.Context) ResourceList {
 			}
 			out, err := c.run(ctx, path, "port", "list", item.ID, "-j")
 			if state, detail := classifyCLIFailure(out, err); state != "" {
+				if state == ResourceAuth {
+					authMu.Lock()
+					authSeen = true
+					authMu.Unlock()
+				}
 				item.PortsError = detail
 				return
 			}
@@ -171,6 +180,11 @@ func (c *Client) ListResources(ctx context.Context) ResourceList {
 		}(&items[i])
 	}
 	pending.Wait()
+	if authSeen {
+		c.noteLoginRejected(ResourceAuth)
+	} else {
+		c.clearLoginRejected()
+	}
 	return ResourceList{State: ResourceReady, Items: items}
 }
 
@@ -203,6 +217,7 @@ func (c *Client) GetResource(ctx context.Context, id string) ResourceDetail {
 	}
 	out, err := c.run(ctx, path, "show", id, "-j")
 	if state, detail := classifyCLIFailure(out, err); state != "" {
+		c.noteLoginRejected(state)
 		return ResourceDetail{State: state, Detail: detail}
 	}
 	if err != nil {
@@ -215,6 +230,7 @@ func (c *Client) GetResource(ctx context.Context, id string) ResourceDetail {
 	if !parsed.portsKnown {
 		portOut, portErr := c.run(ctx, path, "port", "list", parsed.ID, "-j")
 		if state, detail := classifyCLIFailure(portOut, portErr); state != "" {
+			c.noteLoginRejected(state)
 			return ResourceDetail{State: state, Detail: detail}
 		}
 		if portErr != nil {
@@ -233,6 +249,7 @@ func (c *Client) GetResource(ctx context.Context, id string) ResourceDetail {
 	parsed.PortsKnown = true
 	parsed.Ports = nonNilPorts(parsed.Ports)
 	parsed.URLs = nonNilStrings(parsed.URLs)
+	c.clearLoginRejected()
 	return ResourceDetail{State: ResourceReady, Resource: parsed.Resource}
 }
 
@@ -289,7 +306,7 @@ func classifyCLIFailure(output string, err error) (string, string) {
 		strings.Contains(lower, "not logged"),
 		strings.Contains(lower, "not signed"),
 		strings.Contains(lower, "logged out"):
-		return ResourceAuth, clip(text, 240)
+		return ResourceAuth, loginRequiredDetail
 	}
 	if err == nil {
 		return "", ""
