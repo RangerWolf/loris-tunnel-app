@@ -1,7 +1,7 @@
 <script setup>
 import { devTunnelReconnectText } from '../../utils/devtunnel-reconnect'
 import { frpState, frpAddress } from '../../utils/frp'
-import { latencyLabel, latencyTitle, formatLatencyLabel, devTunnelWarning } from '../../utils/tunnel-latency'
+import { latencyLabel, latencyTitle, formatLatencyLabel } from '../../utils/tunnel-latency'
 import IconActionButton from '../common/IconActionButton.vue'
 import CopyIconButton from '../common/CopyIconButton.vue'
 import SoftActionButton from '../common/SoftActionButton.vue'
@@ -11,7 +11,6 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
-  devTunnelAccountState: { type: String, default: '' },
   pendingTunnelActions: {
     type: Map,
     required: true
@@ -492,6 +491,9 @@ function getTunnelLatencyTitle(tunnel) {
 function errorDetailText(tunnel) {
   if (tunnel?.provider === 'devtunnel' && tunnel.status === 'reconnecting' && tunnel.reconnect) return devTunnelReconnectText(tunnel.reconnect, t)
   const text = String(tunnel?.lastError || '').trim()
+  if (tunnel?.status === 'auth_required' && tunnel.provider === 'devtunnel') {
+    return [t('app.tunnels.devTunnelAuthError'), text].filter(Boolean).join('\n')
+  }
   if (text) return text
   if (tunnel?.status === 'auth_required') return t('app.tunnels.status.auth_required')
   if (tunnel?.status === 'needs_setup') return t('app.tunnels.status.needs_setup')
@@ -817,9 +819,7 @@ function onActionSelect(event, action, tunnel, payload = null) {
               </td>
               <td class="tunnel-status-cell">
                 <div class="tunnel-status-wrap">
-                  <span v-if="devTunnelWarning(entry.tunnel, devTunnelAccountState)" class="status-badge error">{{ $t('app.tunnels.status.error') }}</span>
                   <span
-                    v-else
                     class="status-badge"
                     :class="[getStatusBadgeClass(badgeStatus(entry.tunnel)), { 'status-badge-expandable': canToggleErrorDetails(entry.tunnel) }]"
                     :role="canToggleErrorDetails(entry.tunnel) ? 'button' : undefined"

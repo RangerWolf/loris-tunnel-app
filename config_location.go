@@ -102,7 +102,7 @@ func (a *App) GetConfigDirTargetConflict(targetDir string) (ConfigDirTargetConfl
 	return out, nil
 }
 
-// SetConfigDirectory moves configuration artifacts, keeping both environments’ sync settings paired with config.toml.
+// SetConfigDirectory moves configuration artifacts, keeping environment-specific sync settings paired with config.toml.
 // overwriteExisting=false keeps the target profile when its TOML already exists.
 func (a *App) SetConfigDirectory(targetDir string, overwriteExisting bool) error {
 	if a.cloudSync != nil {

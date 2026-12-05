@@ -84,10 +84,39 @@ test('late refresh cannot overwrite a newly activated license; failures retain t
   }
 })
 
+test('subscription codes are never displayed and releasing the current device can return to Free', async () => {
+  const ctx = setup({
+    RedeemLicenseCodeAPI: async () => ({ success: true, active: true, creem_devices: 2, code: null }),
+    ReleaseCreemDeviceAPI: async code => {
+      assert.equal(code, 'TEST-CODE')
+      return { success: true, active: false, creem_devices: null, code: null }
+    },
+  })
+  await ctx.submitRedeemDialog()
+  assert.equal(ctx.proLicense.code, '')
+  assert.equal(ctx.proLicense.creemDevices, 2)
+  ctx.openRedeemDialog('release')
+  ctx.redeemDialog.code = 'TEST-CODE'
+  await ctx.submitRedeemDialog()
+  assert.equal(ctx.proLicense.isPro, false)
+  assert.equal(ctx.redeemDialog.visible, false)
+  assert.equal(ctx.configMessage.value, 'purchase.released')
+})
+
 test('purchase component has the correct products and complete localized copy', () => {
   const source = readFileSync(new URL('../src/components/common/ProPurchaseDialog.vue', import.meta.url), 'utf8')
-  assert.match(source, /id: 'monthly', price: '1.90', url: 'https:\/\/www.16688.com.cn\/goods\/G95265345'/)
-  assert.match(source, /id: 'yearly', price: '19.99', url: 'https:\/\/www.16688.com.cn\/goods\/G53380769'/)
+  assert.match(source, /id: 'monthly', price: '1\.99'/)
+  assert.match(source, /id: 'yearly', price: '19\.99'/)
+  assert.match(source, />USD<\/small>/)
+  assert.doesNotMatch(source, /16688/)
+  const pages = []
+  const locale = { value: 'en' }
+  const ctx = createContext({ locale, emit: (_event, url) => pages.push(url) })
+  runInContext(source.match(/^function viewPlan\(plan\) \{[\s\S]*?^\}/m)[0], ctx)
+  ctx.viewPlan('monthly')
+  locale.value = 'zh-CN'
+  ctx.viewPlan('yearly')
+  assert.deepEqual(pages, ['https://www.lorisdev.cc/pricing#monthly', 'https://www.lorisdev.cc/zh/pricing#yearly'])
   assert.match(source, /<dialog ref="dialog" autofocus tabindex="-1"/)
   assert.match(source, /el\.focus\(\{ preventScroll: true \}\)/)
   let keys

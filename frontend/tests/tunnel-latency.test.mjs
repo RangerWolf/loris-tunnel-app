@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { latencyLabel, latencyTitle, devTunnelWarning } from '../src/utils/tunnel-latency.js'
+import { latencyLabel, latencyTitle } from '../src/utils/tunnel-latency.js'
 const t = key => key
 const format = ms => `${ms} ms`
 test('latency states cover all providers and never display stale failed measurements', () => {
@@ -31,12 +31,9 @@ test('FRP TCP uses connection timing hint while HTTP retains response timing', (
   assert.match(latencyTitle({ provider: 'frp', mode: 'http' }, t), /publicHint/)
 })
 
-test('Dev Tunnel warnings stay true for expiry, signed-out and public probe only', () => {
-  const tunnel = { provider: 'devtunnel', status: 'running', publicProbeWarning: true }
-  assert.equal(devTunnelWarning(tunnel, 'expired'), true)
-  assert.equal(devTunnelWarning(tunnel, 'signed_out'), true)
-  assert.equal(devTunnelWarning(tunnel, 'signed_in'), true)
-  assert.equal(devTunnelWarning({ ...tunnel, publicProbeWarning: false }, 'signed_in'), false)
-  assert.equal(devTunnelWarning({ ...tunnel, status: 'stopped' }, 'expired'), false)
-  assert.equal(devTunnelWarning({ ...tunnel, provider: 'ssh' }, 'expired'), false)
+test('repeated public probe failures appear in the running Dev Tunnel latency tooltip', () => {
+  const tunnel = { provider: 'devtunnel', status: 'running', publicProbeWarning: true, latencyState: 'timeout', latencyDetail: 'Public request timed out', latencyCheckedAt: '2026-10-21T05:00:00Z' }
+  assert.equal(latencyLabel(tunnel, t, format), '—')
+  assert.match(latencyTitle(tunnel, t), /consecutiveFailures[\s\S]*Public request timed out[\s\S]*checkedAt/)
+  assert.doesNotMatch(latencyTitle({ ...tunnel, status: 'reconnecting' }, t), /consecutiveFailures/)
 })

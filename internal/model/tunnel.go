@@ -128,11 +128,12 @@ func (t Tunnel) ProviderName() string {
 
 // State is the full frontend state stored in config.
 type State struct {
-	Jumpers         []Jumper      `json:"jumpers"`
-	Groups          []TunnelGroup `json:"groups"`
-	Tunnels         []Tunnel      `json:"tunnels"`
-	ActiveSlots     int           `json:"activeSlots"`
-	ActiveSlotLimit int           `json:"activeSlotLimit"`
+	Jumpers            []Jumper      `json:"jumpers"`
+	Groups             []TunnelGroup `json:"groups"`
+	Tunnels            []Tunnel      `json:"tunnels"`
+	ActiveSlots        int           `json:"activeSlots"`
+	ActiveSlotLimit    int           `json:"activeSlotLimit"`
+	BackendEnvironment string        `json:"backendEnvironment"`
 }
 
 // TunnelGroupPayload is used by create/update group APIs.

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"loris-tunnel/internal/conf"
+	"loris-tunnel/internal/license"
 	"loris-tunnel/internal/model"
 )
 
@@ -56,5 +57,30 @@ func TestGetStateReportsLicenseSpecificTunnelLimit(t *testing.T) {
 		if state.ActiveSlotLimit != expected {
 			t.Fatalf("pro=%v: limit=%d, expected=%d", pro, state.ActiveSlotLimit, expected)
 		}
+	}
+}
+
+func TestGetStateReportsBackendEnvironment(t *testing.T) {
+	a, _ := syncTestApp(t)
+	for _, tt := range []struct {
+		buildType string
+		env       string
+		want      string
+	}{
+		{"dev", "", "dev"},
+		{"dev", "beta", "beta"},
+		{"production", "beta", "prod"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			t.Setenv("ENV", tt.env)
+			a.license = license.NewClientByBuildType(tt.buildType)
+			state, err := a.GetState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.BackendEnvironment != tt.want {
+				t.Fatalf("backend environment = %q, want %q", state.BackendEnvironment, tt.want)
+			}
+		})
 	}
 }

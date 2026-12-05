@@ -3,27 +3,28 @@ package license
 import "testing"
 
 func TestResolveBaseURLByBuildType(t *testing.T) {
-	t.Parallel()
-
 	tests := []struct {
-		name      string
-		buildType string
-		want      string
+		name        string
+		buildType   string
+		environment string
+		wantURL     string
+		wantEnv     string
 	}{
-		{name: "dev", buildType: "dev", want: devBackendAPIBaseURL},
-		{name: "dev uppercase", buildType: "DEV", want: devBackendAPIBaseURL},
-		{name: "production", buildType: "production", want: prodBackendAPIBaseURL},
-		{name: "debug", buildType: "debug", want: prodBackendAPIBaseURL},
-		{name: "empty", buildType: "", want: prodBackendAPIBaseURL},
+		{"default dev", "dev", "", devBackendAPIBaseURL, "dev"},
+		{"dev uppercase", "DEV", "", devBackendAPIBaseURL, "dev"},
+		{"beta dev", "dev", " beta ", betaBackendAPIBaseURL, "beta"},
+		{"dev with unrelated environment", "dev", "production", devBackendAPIBaseURL, "dev"},
+		{"production ignores beta", "production", "beta", prodBackendAPIBaseURL, "prod"},
+		{"debug ignores beta", "debug", "beta", prodBackendAPIBaseURL, "prod"},
+		{"empty build type", "", "", prodBackendAPIBaseURL, "prod"},
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := resolveBaseURLByBuildType(tt.buildType)
-			if got != tt.want {
-				t.Fatalf("resolveBaseURLByBuildType(%q) = %q, want %q", tt.buildType, got, tt.want)
+			t.Setenv("ENV", tt.environment)
+			client := NewClientByBuildType(tt.buildType)
+			if client.BaseURL() != tt.wantURL || client.Environment() != tt.wantEnv {
+				t.Fatalf("client target = %q (%s), want %q (%s)", client.BaseURL(), client.Environment(), tt.wantURL, tt.wantEnv)
 			}
 		})
 	}

@@ -52,6 +52,8 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  creemDevices: { type: Number, default: null },
+  creemExpiryLabel: { type: String, default: '--' },
   configMessage: {
     type: String,
     default: '',
@@ -76,6 +78,8 @@ const emit = defineEmits([
   'accent-color-change',
   'check-updates',
   'upgrade',
+  'manage-subscription',
+  'release-device',
   'open-release-page',
   'close-update-check-dialog',
   'refresh-license-status',
@@ -523,12 +527,17 @@ function openReleasePage() {
                   {{ isRefreshingLicenseStatus ? t('config.refreshingLicenseStatus') : `Pro · ${proExpiryLabel}` }}
                 </button>
               </div>
-              <div v-if="isPro" class="license-secret">
+              <div v-if="isPro && licenseCode" class="license-secret">
                 <span class="text-body-secondary">{{ t('config.licenseCode') }}</span>
                 <SecretField :value="licenseCode" @error="$emit('set-config-message', $event)" />
               </div>
-              <div v-if="!isPro" class="mt-2 small text-body-secondary">
+              <div v-if="creemDevices !== null" class="mt-2 small text-body-secondary">
+                {{ t('purchase.creemStatus', { count: creemDevices, expiry: creemExpiryLabel }) }}
+              </div>
+              <div class="mt-2 d-flex flex-wrap gap-2">
                 <button type="button" class="btn btn-link btn-sm p-0 license-code-entry" @click="$emit('upgrade', 'activate')">{{ t('purchase.haveCode') }}</button>
+                <button type="button" class="btn btn-link btn-sm p-0 license-code-entry" @click="$emit('manage-subscription')">{{ t('purchase.manageSubscription') }}</button>
+                <button v-if="creemDevices !== null" type="button" class="btn btn-link btn-sm p-0 license-code-entry" @click="$emit('release-device')">{{ t('purchase.releaseDevice') }}</button>
               </div>
             </dd>
           </dl>

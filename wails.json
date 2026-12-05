@@ -3,7 +3,7 @@
   "name": "loris-tunnel",
   "outputfilename": "loris-tunnel",
   "info": {
-    "productVersion": "2.2.3"
+    "productVersion": "2.3.0"
   },
   "frontend:install": "pnpm install",
   "frontend:build": "pnpm run build",

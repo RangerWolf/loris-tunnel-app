@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createServer as createHttpServer } from 'node:http'
 import { createSSRApp, reactive } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createI18n } from 'vue-i18n'
 
-const root = new URL('..', import.meta.url).pathname
+const root = fileURLToPath(new URL('..', import.meta.url))
 const messages = JSON.parse(readFileSync(new URL('../src/locales/en.json', import.meta.url), 'utf8'))
 
 test('both pages render spinner and disabled action only while pending', async () => {
@@ -44,6 +45,24 @@ test('both pages render spinner and disabled action only while pending', async (
       assert.match(html, /test/, page)
       pendingTunnelActions.delete(1)
       assert.doesNotMatch(await render(), /bi-arrow-repeat spin/, page)
+
+      const devTunnel = {
+        ...tunnel, provider: 'devtunnel', mode: 'auto', latencyState: 'timeout',
+        publicProbeWarning: true, latencyDetail: 'Public request timed out'
+      }
+      props.tunnels = [devTunnel]
+      props.runningTunnels = [devTunnel]
+      const running = await render()
+      assert.doesNotMatch(running, /class="(?=[^"]*status-badge)[^"]*\b(?:error|busy)\b/, page)
+      assert.match(running, /data-bs-title="[^"]*Consecutive public probe failures[^"]*Public request timed out[^"]*"[^>]*>(?:<!--\[-->)?—/, page)
+      if (page === 'TunnelsPage') {
+        assert.match(running, /class="running status-badge"[^>]*><span>Running<\/span>/)
+        props.tunnels = [{ ...devTunnel, status: 'auth_required' }]
+        const blocked = await render()
+        assert.match(blocked, /class="(?=[^"]*\berror\b)(?=[^"]*status-badge-expandable)[^"]*"[^>]*><span>Error<\/span>/)
+        assert.match(blocked, /Auth required/)
+        assert.doesNotMatch(blocked, /Consecutive public probe failures/)
+      }
     }
   } finally {
     await server.close()

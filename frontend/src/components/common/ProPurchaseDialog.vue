@@ -9,13 +9,17 @@ const props = defineProps({
   initialTab: { type: String, default: 'purchase' },
 })
 const emit = defineEmits(['update:code', 'close', 'submit', 'purchase'])
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const dialog = ref(null)
 const tab = ref(props.initialTab)
 const plans = [
-  { id: 'monthly', price: '1.90', url: 'https://www.16688.com.cn/goods/G95265345' },
-  { id: 'yearly', price: '19.99', url: 'https://www.16688.com.cn/goods/G53380769' },
+  { id: 'monthly', price: '1.99' },
+  { id: 'yearly', price: '19.99' },
 ]
+function viewPlan(plan) {
+  const prefix = locale.value.startsWith('zh-') ? '/zh' : ''
+  emit('purchase', `https://www.lorisdev.cc${prefix}/pricing#${plan}`)
+}
 onMounted(() => {
   const el = dialog.value
   el.showModal()
@@ -33,11 +37,11 @@ function close() {
   <Teleport to="body">
     <dialog ref="dialog" autofocus tabindex="-1" class="pro-purchase visual-page lt-card" aria-labelledby="pro-purchase-title" @cancel.prevent="close" @click="$event.target === $event.currentTarget && close()">
       <div class="dialog-head d-flex align-items-center justify-content-between gap-2">
-        <h3 id="pro-purchase-title" class="dialog-title">{{ t('purchase.title') }}</h3>
+        <h3 id="pro-purchase-title" class="dialog-title">{{ t(initialTab === 'release' ? 'purchase.releaseDevice' : 'purchase.title') }}</h3>
         <button type="button" class="btn-close pro-close" :aria-label="t('app.common.cancel')" :disabled="submitting" @click="close" />
       </div>
       <div class="dialog-body">
-        <div class="pro-switch mb-3" role="group" :aria-label="t('purchase.title')">
+        <div v-if="initialTab !== 'release'" class="pro-switch mb-3" role="group" :aria-label="t('purchase.title')">
           <button type="button" class="btn btn-sm" :class="tab === 'purchase' ? 'btn-primary' : 'btn-outline-secondary'" :aria-pressed="tab === 'purchase'" :disabled="submitting" @click="tab = 'purchase'">{{ t('purchase.buyTab') }}</button>
           <button type="button" class="btn btn-sm" :class="tab === 'activate' ? 'btn-primary' : 'btn-outline-secondary'" :aria-pressed="tab === 'activate'" :disabled="submitting" @click="tab = 'activate'">{{ t('purchase.activateTab') }}</button>
         </div>
@@ -52,8 +56,8 @@ function close() {
                 </div>
                 <div class="text-body-secondary small mt-1">{{ t(`purchase.${plan.id}Duration`) }}</div>
               </div>
-              <div class="pro-price">¥{{ plan.price }} <small class="text-body-secondary">CNY</small></div>
-              <button type="button" class="btn btn-sm btn-outline-primary pro-buy" @click="emit('purchase', plan.url)">{{ t(`purchase.buy${plan.id === 'monthly' ? 'Monthly' : 'Yearly'}`) }}</button>
+              <div class="pro-price">${{ plan.price }} <small class="text-body-secondary">USD</small></div>
+              <button type="button" class="btn btn-sm btn-outline-primary pro-buy" @click="viewPlan(plan.id)">{{ t(`purchase.buy${plan.id === 'monthly' ? 'Monthly' : 'Yearly'}`) }}</button>
             </div>
           </div>
           <h4 class="fs-6 mt-3">{{ t('purchase.howTo') }}</h4>
@@ -68,11 +72,11 @@ function close() {
         <form v-else @submit.prevent="!submitting && emit('submit')">
           <label for="pro-redeem-code" class="form-label">{{ t('config.redeemDialog.codeLabel') }}</label>
           <input id="pro-redeem-code" :value="code" type="text" class="form-control" autocomplete="off" spellcheck="false" :placeholder="t('config.redeemDialog.codePlaceholder')" :disabled="submitting" aria-describedby="pro-code-hint pro-code-error" :aria-invalid="!!error" @input="emit('update:code', $event.target.value)" />
-          <div id="pro-code-hint" class="field-note mt-1">{{ t('config.redeemDialog.codeHint') }}</div>
+          <div id="pro-code-hint" class="field-note mt-1">{{ t(initialTab === 'release' ? 'purchase.releaseHint' : 'config.redeemDialog.codeHint') }}</div>
           <p id="pro-code-error" class="form-error mb-0 mt-2" role="alert">{{ error }}</p>
           <div class="d-flex justify-content-end gap-2 mt-3">
             <button type="button" class="btn btn-sm btn-outline-secondary" :disabled="submitting" @click="close">{{ t('app.common.cancel') }}</button>
-            <button type="submit" class="btn btn-sm btn-primary" :disabled="submitting">{{ submitting ? t('config.redeemDialog.submitting') : t('purchase.activate') }}</button>
+            <button type="submit" class="btn btn-sm btn-primary" :disabled="submitting">{{ submitting ? t(initialTab === 'release' ? 'app.loading' : 'config.redeemDialog.submitting') : t(initialTab === 'release' ? 'purchase.releaseDevice' : 'purchase.activate') }}</button>
           </div>
         </form>
       </div>

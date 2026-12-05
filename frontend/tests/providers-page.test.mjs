@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { createServer as createHttpServer } from 'node:http'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createI18n } from 'vue-i18n'
 
-const root = new URL('..', import.meta.url).pathname
+const root = fileURLToPath(new URL('..', import.meta.url))
 const zh = JSON.parse(readFileSync(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
 const en = JSON.parse(readFileSync(new URL('../src/locales/en.json', import.meta.url), 'utf8'))
 
@@ -204,10 +205,13 @@ test('provider pages share one resource layout and keep existing actions', async
       tunnels: [
         { id: 1, provider: 'devtunnel', autoStart: true, status: 'auth_required' },
         { id: 2, provider: 'devtunnel', autoStart: true, manuallyStopped: true, status: 'stopped' },
-        { id: 3, provider: 'ssh', autoStart: true, status: 'stopped' },
+        { id: 3, provider: 'ssh', autoStart: true, status: 'running' },
+        { id: 4, provider: 'devtunnel', status: 'running' },
+        { id: 5, provider: 'devtunnel', status: 'reconnecting' },
       ],
     }))
-    assert.equal((auth.match(/登录已过期/g) || []).length, 2)
+    assert.match(auth, /需要重新登录/)
+    assert.match(auth, /当前仍有 1 条隧道在运行。重新登录后可管理 Tunnel ID。/)
     assert.match(auth, /登录完成后将自动启动 1 条隧道/)
     assert.match(auth, /ada@github/)
     assert.match(auth, /kept-id/)
@@ -216,13 +220,17 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.doesNotMatch(auth, /Login required|exit status|账号操作|已登录/)
     assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?刷新/)
     assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?\+ 新建 ID/)
-    assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?删除 Tunnel ID/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>\s*详情\s*<\/button>/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>\s*使用此 ID 新建隧道\s*<\/button>/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>\s*删除 Tunnel ID\s*<\/button>/)
+    assert.match(auth, /<button(?![^>]*disabled)[^>]*>\s*复制 Tunnel ID\s*<\/button>/)
 
     const signedOut = await renderToString(appFor(Dev, {
       status: { installed: true, accountState: 'signed_out' },
-      resources: { state: 'ready', detail: '', items: [{ id: 'cached-secret-id', access: 'public', ports: [] }] },
+      resources: { state: 'auth', detail: '', items: [{ id: 'cached-secret-id', access: 'public', ports: [] }] },
     }))
-    assert.doesNotMatch(signedOut, /cached-secret-id/)
+    assert.match(signedOut, /未登录/)
+    assert.doesNotMatch(signedOut, /cached-secret-id|需要重新登录/)
     assert.match(signedOut, /登录后可以查看和创建 Tunnel ID/)
     assert.match(signedOut, /disabled[\s\S]{0,80}\+ 新建 ID|\+ 新建 ID/)
     assert.match(signedOut, /<button[^>]*disabled[^>]*>[\s\S]*?\+ 新建 ID\s*<\/button>/)

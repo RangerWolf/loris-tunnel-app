@@ -429,7 +429,7 @@ func (a *App) stopUsageReporter() {
 }
 
 func (a *App) usageAppVersion() string {
-	if a.license != nil && a.license.Environment() == "dev" {
+	if a.license != nil && a.license.Environment() != "prod" {
 		return productVersion + "-dev"
 	}
 	return productVersion
@@ -479,11 +479,12 @@ func (a *App) GetState() (model.State, error) {
 	}
 	a.tunnel.AttachRuntimeState(cfg.Tunnels)
 	return model.State{
-		Jumpers:         append([]model.Jumper{}, cfg.Jumpers...),
-		Groups:          append([]model.TunnelGroup{}, cfg.Groups...),
-		Tunnels:         append([]model.Tunnel{}, cfg.Tunnels...),
-		ActiveSlots:     a.tunnel.RunningCount(),
-		ActiveSlotLimit: a.currentTunnelStartLimit(),
+		Jumpers:            append([]model.Jumper{}, cfg.Jumpers...),
+		Groups:             append([]model.TunnelGroup{}, cfg.Groups...),
+		Tunnels:            append([]model.Tunnel{}, cfg.Tunnels...),
+		ActiveSlots:        a.tunnel.RunningCount(),
+		ActiveSlotLimit:    a.currentTunnelStartLimit(),
+		BackendEnvironment: a.license.Environment(),
 	}, nil
 }
 
@@ -1209,6 +1210,14 @@ func (a *App) GetLicenseStatus() (model.LicenseStatus, error) {
 }
 
 func (a *App) RedeemLicenseCode(code string) (model.LicenseRedeemResult, error) {
+	return a.changeLicenseActivation(code, false)
+}
+
+func (a *App) ReleaseCreemDevice(code string) (model.LicenseRedeemResult, error) {
+	return a.changeLicenseActivation(code, true)
+}
+
+func (a *App) changeLicenseActivation(code string, release bool) (model.LicenseRedeemResult, error) {
 	if err := a.ensureReady(); err != nil {
 		return model.LicenseRedeemResult{}, err
 	}
@@ -1223,9 +1232,16 @@ func (a *App) RedeemLicenseCode(code string) (model.LicenseRedeemResult, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	result, err := a.license.Redeem(ctx, machineID, code)
+	change := a.license.Redeem
+	if release {
+		change = a.license.Release
+	}
+	result, err := change(ctx, machineID, code)
 	if err != nil {
 		return model.LicenseRedeemResult{}, err
+	}
+	if !result.Success || (!release && !result.Active) {
+		return result, nil
 	}
 	a.licenseActive.Store(result.Active)
 	if err := a.saveLicenseCode(result.Code); err != nil {

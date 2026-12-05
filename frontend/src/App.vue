@@ -54,6 +54,7 @@ import {
   MoveTunnelToGroup,
   OpenReportEmail,
   RedeemLicenseCode as RedeemLicenseCodeAPI,
+  ReleaseCreemDevice as ReleaseCreemDeviceAPI,
   ReorderGroups,
   SaveUILocale,
   SetAutoRunEnabled,
@@ -240,6 +241,11 @@ let configToastTimer = null
 
 const appMeta = reactive({
   version: wailsConfig?.info?.productVersion || '',
+  environment: import.meta.env.DEV ? 'dev' : 'prod',
+})
+const sidebarVersion = computed(() => {
+  const { version, environment } = appMeta
+  return environment === 'prod' ? version : `${version}-${environment}`
 })
 const distributionChannel = ref('github')
 const isStoreDistribution = computed(() => distributionChannel.value === 'store')
@@ -249,6 +255,8 @@ const proLicense = reactive({
   expiresAt: '',
   isLifetime: false,
   code: '',
+  creemDevices: null,
+  creemExpiresAt: '',
 })
 const LIFETIME_DURATION_DAYS = 36500
 const AI_REPORT_SUPPORT_EMAIL = 'admin@lorisdev.cc'
@@ -621,11 +629,13 @@ function formatDateTime(value) {
   return date.toLocaleDateString()
 }
 
-function applyLicenseState({ active = false, expire_time = null, is_lifetime = false, code = '' }) {
+function applyLicenseState({ active = false, expire_time = null, is_lifetime = false, code = '', creem_devices = null, creem_expire_time = null }) {
   proLicense.isPro = !!active
   proLicense.expiresAt = expire_time ? String(expire_time) : ''
   proLicense.isLifetime = !!is_lifetime
   proLicense.code = code ? String(code) : ''
+  proLicense.creemDevices = creem_devices
+  proLicense.creemExpiresAt = creem_expire_time
 }
 
 function openExternalUrl(url) {
@@ -957,6 +967,7 @@ async function loadStateFromBackend(options = {}) {
   try {
     const revisionAtFetch = tunnelActionRevision
     const state = await GetState()
+    appMeta.environment = state?.backendEnvironment || appMeta.environment
     jumpers.value = Array.isArray(state?.jumpers) ? state.jumpers : []
     tunnelGroups.value = Array.isArray(state?.groups) ? state.groups : []
     activeSlots.value = Number(state?.activeSlots) || 0
@@ -1871,7 +1882,9 @@ async function finishDevTunnelLogin() {
   if (!status.loginInProgress) {
     if (!String(devTunnelBusy.value).startsWith('logout')) devTunnelBusy.value = ''
     stopDevTunnelLoginPoll()
-    if (loggingIn && status.accountState === 'signed_in') await loadStateFromBackend({ silent: true })
+    if (loggingIn && status.accountState === 'signed_in' && !status.loginError) {
+      await Promise.all([loadStateFromBackend({ silent: true }), loadDevTunnelResources(true)])
+    }
   }
 }
 
@@ -2055,7 +2068,7 @@ function closeUpdateCheckDialog() {
 }
 
 function openProUpgrade(tab = 'purchase') {
-  if (proLicense.isPro) {
+  if (proLicense.isPro && tab === 'purchase') {
     configMessage.value = t('config.messages.proActive', { expiry: proExpiryLabel.value })
     logEvent('info', `Checked Pro expiry (${proExpiryLabel.value})`)
     void refreshLicenseStatus()
@@ -2066,7 +2079,7 @@ function openProUpgrade(tab = 'purchase') {
   openRedeemDialog(tab)
   void refreshLicenseStatus({ silent: true }).then((ok) => {
     if (ok === false) configMessage.value = t('purchase.statusFailed')
-    if (ok && proLicense.isPro && !redeemDialog.submitting) {
+    if (ok && proLicense.isPro && tab === 'purchase' && !redeemDialog.submitting) {
       closeRedeemDialog(true)
       configMessage.value = t('config.messages.proActive', { expiry: proExpiryLabel.value })
       logEvent('info', `Checked Pro expiry (${proExpiryLabel.value})`)
@@ -3377,7 +3390,7 @@ async function secondaryActionDialog() {
 }
 
 function openRedeemDialog(tab = 'purchase') {
-  redeemDialog.initialTab = tab === 'activate' ? 'activate' : 'purchase'
+  redeemDialog.initialTab = ['activate', 'release'].includes(tab) ? tab : 'purchase'
   redeemDialog.visible = true
   redeemDialog.code = ''
   redeemDialog.error = ''
@@ -3403,20 +3416,21 @@ async function submitRedeemDialog() {
   redeemDialog.submitting = true
   licenseStateRevision++
   try {
-    const redeemResult = await RedeemLicenseCodeAPI(code)
+    const release = redeemDialog.initialTab === 'release'
+    const redeemResult = release ? await ReleaseCreemDeviceAPI(code) : await RedeemLicenseCodeAPI(code)
     if (!redeemResult?.success) {
       throw new Error(redeemResult?.message || t('purchase.inactiveCode'))
     }
-    if (!redeemResult.active) throw new Error(t('purchase.inactiveCode'))
+    if (!release && !redeemResult.active) throw new Error(t('purchase.inactiveCode'))
     licenseStateRevision++
     applyLicenseState({
-      active: redeemResult?.active,
-      expire_time: redeemResult?.expire_time,
-      is_lifetime: redeemResult?.added_days >= LIFETIME_DURATION_DAYS,
-      code: redeemResult?.code || code,
+      ...redeemResult,
+      is_lifetime: redeemResult.is_lifetime ?? redeemResult.added_days >= LIFETIME_DURATION_DAYS,
     })
-    configMessage.value = t('config.messages.licenseRedeemedWithExpiry', { expiry: proExpiryLabel.value })
-    logEvent('info', `License redeemed successfully (${proExpiryLabel.value})`)
+    configMessage.value = release
+      ? t('purchase.released')
+      : t('config.messages.licenseRedeemedWithExpiry', { expiry: proExpiryLabel.value })
+    logEvent('info', configMessage.value)
     closeRedeemDialog(true)
     void refreshLicenseStatus({ silent: true })
   } catch (err) {
@@ -3867,7 +3881,7 @@ function closeTunnelModal() {
       <AppSidebar
         :pages="pages"
         :active-page="activePage"
-        :app-version="appMeta.version"
+        :app-version="sidebarVersion"
         :is-pro="isPro"
         :pro-expiry-label="proExpiryLabel"
         :has-new-version="hasNewVersion"
@@ -3923,7 +3937,6 @@ function closeTunnelModal() {
           </div>
           <OverviewPage
             v-if="activePage === 'overview'"
-            :dev-tunnel-account-state="devTunnelStatus.accountState || ''"
             :tunnels="tunnels"
             :total-tunnels="totalTunnels"
             :running-tunnels="runningTunnels"
@@ -4012,7 +4025,6 @@ function closeTunnelModal() {
 
           <TunnelsPage
             v-if="activePage === 'tunnels'"
-            :dev-tunnel-account-state="devTunnelStatus.accountState || ''"
             :tunnels="filteredTunnels"
             :pending-tunnel-actions="pendingTunnelActions"
             :groups="tunnelGroups"
@@ -4060,6 +4072,8 @@ function closeTunnelModal() {
             :is-pro="isPro"
             :pro-expiry-label="proExpiryLabel"
             :license-code="proLicense.code"
+            :creem-devices="proLicense.creemDevices"
+            :creem-expiry-label="proLicense.creemExpiresAt ? formatDateTime(proLicense.creemExpiresAt) : '--'"
             :config-message="configMessage"
             :is-checking-updates="isCheckingUpdates"
             :is-refreshing-license-status="isRefreshingLicenseStatus"
@@ -4071,6 +4085,8 @@ function closeTunnelModal() {
             @close-update-check-dialog="closeUpdateCheckDialog"
             @refresh-license-status="refreshLicenseStatusFromConfig"
             @upgrade="openProUpgrade"
+            @manage-subscription="openExternalUrl('https://creem.io/portal/login')"
+            @release-device="openProUpgrade('release')"
             @set-config-message="setConfigMessage"
             @reload-state="loadStateFromBackend"
             @confirm-action="openActionDialog"

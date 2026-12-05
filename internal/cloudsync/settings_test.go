@@ -132,12 +132,14 @@ func TestEnvironmentSettingsIsolateCredentialsAndBaselines(t *testing.T) {
 	vault := accountVault{}
 	local := conf.DefaultConfig()
 	services := map[string]*Service{}
-	for _, environment := range []string{"dev", "prod"} {
+	for _, environment := range []string{"dev", "beta", "prod"} {
 		environment := environment
 		path := filepath.Join(dir, SettingsFileForEnvironment(environment))
 		server := "https://sync.example.com"
 		if environment == "dev" {
 			server = "http://127.0.0.1:8000"
+		} else if environment == "beta" {
+			server = "https://beta-sync.example.com"
 		}
 		account := credentialAccount(path, "device")
 		vault[account] = environment + "-token"
@@ -159,7 +161,8 @@ func TestEnvironmentSettingsIsolateCredentialsAndBaselines(t *testing.T) {
 		}
 		services[environment] = service
 	}
-	if services["dev"].account == services["prod"].account {
+	if services["dev"].account == services["prod"].account ||
+		services["beta"].account == services["dev"].account || services["beta"].account == services["prod"].account {
 		t.Fatal("environments share credential account")
 	}
 	if err := services["dev"].Disconnect(); err != nil {

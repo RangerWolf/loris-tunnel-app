@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 const (
 	devBackendAPIBaseURL  = "http://127.0.0.1:8000/api/v1"
+	betaBackendAPIBaseURL = "https://loris-tunnel-beta.flyml.net/api/v1"
 	prodBackendAPIBaseURL = "https://loris-tunnel-prod.flyml.net/api/v1"
 	requestTimeout        = 10 * time.Second
 )
@@ -56,19 +58,26 @@ func (c *Client) BaseURL() string {
 }
 
 func (c *Client) Environment() string {
-	if c.BaseURL() == devBackendAPIBaseURL {
+	switch c.BaseURL() {
+	case devBackendAPIBaseURL:
 		return "dev"
+	case betaBackendAPIBaseURL:
+		return "beta"
+	default:
+		return "prod"
 	}
-	return "prod"
 }
 
 func resolveBaseURLByBuildType(buildType string) string {
 	switch strings.ToLower(strings.TrimSpace(buildType)) {
 	case "dev":
-		return strings.TrimRight(devBackendAPIBaseURL, "/")
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "beta") {
+			return betaBackendAPIBaseURL
+		}
+		return devBackendAPIBaseURL
 	default:
 		// Any non-dev build type (e.g. production/debug) uses production backend.
-		return strings.TrimRight(prodBackendAPIBaseURL, "/")
+		return prodBackendAPIBaseURL
 	}
 }
 
@@ -112,6 +121,14 @@ func (c *Client) GetStatus(ctx context.Context, machineID string) (model.License
 }
 
 func (c *Client) Redeem(ctx context.Context, machineID, code string) (model.LicenseRedeemResult, error) {
+	return c.changeActivation(ctx, machineID, code, "/license/redeem")
+}
+
+func (c *Client) Release(ctx context.Context, machineID, code string) (model.LicenseRedeemResult, error) {
+	return c.changeActivation(ctx, machineID, code, "/license/creem/release")
+}
+
+func (c *Client) changeActivation(ctx context.Context, machineID, code, endpoint string) (model.LicenseRedeemResult, error) {
 	if c == nil {
 		return model.LicenseRedeemResult{}, fmt.Errorf("license client is nil")
 	}
@@ -129,34 +146,34 @@ func (c *Client) Redeem(ctx context.Context, machineID, code string) (model.Lice
 		MachineID: machineID,
 	})
 	if err != nil {
-		return model.LicenseRedeemResult{}, fmt.Errorf("marshal redeem payload failed: %w", err)
+		return model.LicenseRedeemResult{}, fmt.Errorf("marshal license payload failed: %w", err)
 	}
 
-	path := c.baseURL + "/license/redeem"
+	path := c.baseURL + endpoint
 	req, err := http.NewRequestWithContext(ensureContext(ctx), http.MethodPost, path, bytes.NewReader(payload))
 	if err != nil {
-		return model.LicenseRedeemResult{}, fmt.Errorf("create redeem request failed: %w", err)
+		return model.LicenseRedeemResult{}, fmt.Errorf("create license request failed: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return model.LicenseRedeemResult{}, fmt.Errorf("request license redeem failed: %w", err)
+		return model.LicenseRedeemResult{}, fmt.Errorf("request license change failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return model.LicenseRedeemResult{}, fmt.Errorf("read redeem response failed: %w", err)
+		return model.LicenseRedeemResult{}, fmt.Errorf("read license response failed: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.LicenseRedeemResult{}, buildAPIError(resp.StatusCode, body, "license redeem request failed")
+		return model.LicenseRedeemResult{}, buildAPIError(resp.StatusCode, body, "license change request failed")
 	}
 
 	var result model.LicenseRedeemResult
 	if err := json.Unmarshal(body, &result); err != nil {
-		return model.LicenseRedeemResult{}, fmt.Errorf("parse redeem response failed: %w", err)
+		return model.LicenseRedeemResult{}, fmt.Errorf("parse license response failed: %w", err)
 	}
 	return result, nil
 }

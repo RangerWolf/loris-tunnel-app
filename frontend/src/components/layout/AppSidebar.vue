@@ -4,8 +4,6 @@ import { computed, ref } from 'vue'
 const SPARKLINE_WIDTH = 200
 const SPARKLINE_HEIGHT = 28
 
-const isDev = import.meta.env.DEV
-
 const props = defineProps({
   pages: {
     type: Array,
@@ -59,7 +57,6 @@ const props = defineProps({
 
 defineEmits(['switch-page', 'upgrade', 'open-release-page', 'toggle-collapse'])
 
-const displayVersion = computed(() => `${props.appVersion}${isDev ? '-dev' : ''}`)
 const chartRef = ref(null)
 const hoverIndex = ref(null)
 const hoverX = ref(0)
@@ -269,7 +266,7 @@ function onChartMouseLeave() {
 
       <div class="sidebar-footer" :class="{ 'dev-mode': isDev }">
         <span class="sidebar-version" :class="{ compact: collapsed }">
-          <template v-if="!collapsed">v{{ displayVersion }}</template>
+          <template v-if="!collapsed">v{{ appVersion }}</template>
           <template v-else>v</template>
           <span v-if="hasNewVersion" class="version-new-badge" @click="$emit('open-release-page')">new</span>
         </span>

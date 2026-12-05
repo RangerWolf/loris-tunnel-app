@@ -38,17 +38,22 @@ type Options struct {
 const SettingsFileName = "cloud-sync.json"
 
 const DevSettingsFileName = "sync.dev.json"
+const BetaSettingsFileName = "sync.beta.json"
 const ProdSettingsFileName = "sync.prod.json"
 
 func SettingsFileForEnvironment(environment string) string {
-	if environment == "dev" {
+	switch environment {
+	case "dev":
 		return DevSettingsFileName
+	case "beta":
+		return BetaSettingsFileName
+	default:
+		return ProdSettingsFileName
 	}
-	return ProdSettingsFileName
 }
 
 func SettingsFiles() []string {
-	return []string{SettingsFileName, DevSettingsFileName, ProdSettingsFileName}
+	return []string{SettingsFileName, DevSettingsFileName, BetaSettingsFileName, ProdSettingsFileName}
 }
 
 // LockForRelocation must be acquired before the app's configuration lock.

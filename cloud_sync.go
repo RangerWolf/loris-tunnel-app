@@ -34,7 +34,7 @@ func (a *App) initializeCloudSync() error {
 			return err
 		}
 	}
-	// Persist both environments before removing any old TOML metadata.
+	// Persist each environment's baseline before removing any old TOML metadata.
 	if local.SyncBaseline.SpaceID != "" {
 		env := "prod"
 		if local.SyncBaseline.ServerURL == "http://127.0.0.1:8000" {

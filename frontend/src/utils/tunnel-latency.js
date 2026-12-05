@@ -13,6 +13,7 @@ export function latencyTitle(tunnel, t) {
   if ((tunnel.provider || 'ssh') === 'ssh') return t('app.tunnels.latency.sshHint')
   const lines = [t(tunnel.provider === 'frp' && tunnel.mode === 'tcp' ? 'app.tunnels.latency.tcpHint' : 'app.tunnels.latency.publicHint')]
   if (tunnel.status !== 'running') return lines[0]
+  if (tunnel.publicProbeWarning) lines.push(t('app.tunnels.latency.consecutiveFailures'))
   if (tunnel.latencyHttpStatus) lines.push(`HTTP ${tunnel.latencyHttpStatus}`)
   if (tunnel.latencyDetail) lines.push(tunnel.latencyDetail)
   if (tunnel.latencyCheckedAt) {
@@ -20,11 +21,6 @@ export function latencyTitle(tunnel, t) {
     if (!Number.isNaN(date.getTime())) lines.push(`${t('app.tunnels.latency.checkedAt')}: ${date.toLocaleString()}`)
   }
   return lines.join('\n')
-}
-
-export function devTunnelWarning(tunnel, accountState) {
-  if (tunnel.provider !== 'devtunnel' || tunnel.status !== 'running') return false
-  return accountState === 'expired' || accountState === 'signed_out' || Boolean(tunnel.publicProbeWarning)
 }
 
 export function formatLatencyLabel(latencyMs) {
