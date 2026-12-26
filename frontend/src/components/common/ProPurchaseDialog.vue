@@ -74,7 +74,7 @@ function close() {
           <input id="pro-redeem-code" :value="code" type="text" class="form-control" autocomplete="off" spellcheck="false" :placeholder="t('config.redeemDialog.codePlaceholder')" :disabled="submitting" aria-describedby="pro-code-hint pro-code-error" :aria-invalid="!!error" @input="emit('update:code', $event.target.value)" />
           <div id="pro-code-hint" class="field-note mt-1">{{ t(initialTab === 'release' ? 'purchase.releaseHint' : 'config.redeemDialog.codeHint') }}</div>
           <p id="pro-code-error" class="form-error mb-0 mt-2" role="alert">{{ error }}</p>
-          <div class="d-flex justify-content-end gap-2 mt-3">
+          <div class="d-flex justify-content-end gap-2 mt-3 pro-form-actions">
             <button type="button" class="btn btn-sm btn-outline-secondary" :disabled="submitting" @click="close">{{ t('app.common.cancel') }}</button>
             <button type="submit" class="btn btn-sm btn-primary" :disabled="submitting">{{ submitting ? t(initialTab === 'release' ? 'app.loading' : 'config.redeemDialog.submitting') : t(initialTab === 'release' ? 'purchase.releaseDevice' : 'purchase.activate') }}</button>
           </div>
@@ -98,6 +98,7 @@ function close() {
 .pro-plan-title { margin: 0; font-size: 0.875rem; font-weight: 600; }
 .pro-recommended { flex: none; padding: 1px 7px; border: 1px solid #ea580c; border-radius: 3px; background: #f97316; color: #fff; font-size: 0.75rem; font-weight: 600; line-height: 1.5; white-space: nowrap; }
 .pro-buy { width: 100%; min-height: 32px; white-space: normal; }
+.pro-form-actions .btn { display: inline-flex; align-items: center; justify-content: center; height: 32px; padding: 0 14px; font-size: 13px; font-weight: 500; line-height: 1; border-radius: var(--lt-radius-md); }
 .pro-code-entry { font-size: 0.75rem; text-align: start; text-decoration: none; white-space: normal; }
 .pro-code-entry:hover { text-decoration: underline; }
 .pro-price { white-space: nowrap; margin: 12px 0; font-size: 1.5rem; font-weight: 600; }

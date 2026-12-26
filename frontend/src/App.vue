@@ -1,6 +1,7 @@
 <script setup>
-import { frpState, refreshFRP } from './utils/frp'
+import { frpAddress, frpState, refreshFRP } from './utils/frp'
 import { frpImportSignature } from './utils/frpc-import'
+import { tunnelMatchesQuery } from './utils/tunnel-search'
 import { devTunnelServiceOwner, devTunnelNameOwner, sameTunnelID, cloudflareHostnameOwner } from './utils/tunnel-bindings'
 import { isDevTunnelNameConflict } from './utils/devtunnel-name'
 import { normalizeDevTunnelName, DEV_TUNNEL_NAME_PATTERN } from './utils/devtunnel-name'
@@ -10,13 +11,16 @@ import { useI18n } from 'vue-i18n'
 import wailsConfig from '../../wails.json'
 import {
   CheckForUpdates as CheckForUpdatesAPI,
+  CheckGatewaySSHKey,
   CreateGroup,
   CreateJumper,
   CreateTunnel,
   DeleteGroup,
   DeleteJumper,
   DeleteTunnel,
+  DetectGatewayCLI,
   PreviewTunnelDeletion,
+  SaveGatewayResource,
   DeleteTunnelWithOptions,
   DeleteProviderResourceWithOptions,
   RetryDeletionCleanup,
@@ -56,14 +60,17 @@ import {
   RedeemLicenseCode as RedeemLicenseCodeAPI,
   ReleaseCreemDevice as ReleaseCreemDeviceAPI,
   ReorderGroups,
+  RevealTunnelAgentPassword,
   SaveUILocale,
   SetAutoRunEnabled,
+  TestGatewayConnectionDraft,
   TestJumperConnection as TestJumperConnectionAPI,
   TestTunnelConnection as TestTunnelConnectionAPI,
   ToggleTunnel,
   UpdateGroup,
   UpdateJumper,
   UpdateTunnel,
+  UpdateTunnelSmart,
 } from '../wailsjs/go/main/App'
 import { devTunnelPortURLs } from './utils/public-urls'
 import { regionCreateMessage } from './utils/devtunnel-region'
@@ -84,6 +91,7 @@ import {
 import AppSidebar from './components/layout/AppSidebar.vue'
 import AppTopHeader from './components/layout/AppTopHeader.vue'
 import OverviewPage from './components/pages/OverviewPage.vue'
+import GatewayPage from './components/pages/GatewayPage.vue'
 import ProvidersPage from './components/pages/ProvidersPage.vue'
 import TunnelsPage from './components/pages/TunnelsPage.vue'
 import LogsPage from './components/pages/LogsPage.vue'
@@ -91,6 +99,34 @@ import ConfigPage from './components/pages/ConfigPage.vue'
 import ProPurchaseDialog from './components/common/ProPurchaseDialog.vue'
 import SyncPage from './components/pages/SyncPage.vue'
 import AIDebugModal from './components/common/AIDebugModal.vue'
+import AllowedResourcesModal from './components/modals/AllowedResourcesModal.vue'
+import SSHBatchModal from './components/modals/SSHBatchModal.vue'
+import RebindResourceModal from './components/modals/RebindResourceModal.vue'
+import TunnelDeleteDialog from './components/modals/TunnelDeleteDialog.vue'
+import GatewayConnectionEditor from './components/pages/GatewayConnectionEditor.vue'
+import { useGatewayResources } from './composables/useGatewayResources'
+import { allowedResourcesForJumper, boundDatabaseResourcesForTunnel, buildResourcesByTunnelId, resourcesForTunnel, splitGatewayResources } from './utils/gateway-resources'
+import { batchAgentCandidates } from './utils/gateway-batch'
+import { inferDatabaseEngine, suggestGatewayResourceName } from './utils/gateway-tunnel'
+import {
+  agentFormFieldsChanged,
+  buildAgentPrecheckInput,
+  buildAgentResourceInput,
+  buildServerResourceInput,
+  databaseCredentialContext,
+  defaultAgentForm,
+  defaultServerForm,
+  draftSignature,
+  hydrateAgentFormFromResource,
+  serverCredentialContext,
+  serverJumperRefs,
+  tunnelMetadataChanged,
+  tunnelNetworkChanged,
+  tunnelRouteChanged,
+  validateAgentForm,
+  validateServerInput,
+} from './utils/gateway-agent-draft'
+import { formatGatewayDiagnostic } from './utils/gateway-error'
 import JumperModal from './components/modals/JumperModal.vue'
 import ImportJumperModal from './components/modals/ImportJumperModal.vue'
 import TunnelModal from './components/modals/TunnelModal.vue'
@@ -117,6 +153,7 @@ const pages = computed(() => [
     icon: 'bi-hdd-network',
   },
   { key: 'tunnels', title: t('app.sidebar.tunnels'), subtitle: t('app.sidebar.tunnelsSubtitle'), icon: 'bi-diagram-3' },
+  { key: 'gateway', title: t('gateway.title'), subtitle: t('gateway.subtitle'), icon: 'bi-router' },
   { key: 'sync', title: t('app.sidebar.sync'), subtitle: t('app.sidebar.syncSubtitle'), icon: 'bi-cloud-arrow-up' },
   { key: 'logs', title: t('app.sidebar.logs'), subtitle: t('app.sidebar.logsSubtitle'), icon: 'bi-journal-text' },
   { key: 'config', title: t('app.sidebar.config'), subtitle: t('app.sidebar.configSubtitle'), icon: 'bi-sliders2' },
@@ -144,7 +181,10 @@ const tunnelDialogModeOptions = computed(() => {
       { value: 'https', label: t('app.options.mode.https') },
     ]
   }
-  return modeOptions.value
+  return [
+    ...modeOptions.value,
+    { value: 'server', label: t('app.options.mode.server') },
+  ]
 })
 
 const authOptions = computed(() => [
@@ -214,7 +254,7 @@ const cloudSyncBannerIcons = {
   conflict: 'bi-exclamation-triangle',
   update_available: 'bi-info-circle',
 }
-let stopCloudStatus, stopCloudApplied, stopDevTunnelLogin, stopDevTunnelLoginProgress, stopDevTunnelAccount, stopCloudflareLogin, stopCloudflareLoginProgress
+let stopCloudStatus, stopCloudApplied, stopDevTunnelLogin, stopDevTunnelLoginProgress, stopDevTunnelAccount, stopCloudflareLogin, stopCloudflareLoginProgress, stopMcpDesktopChanged
 let devTunnelLoginPoll = null
 let devTunnelLoginPollInFlight = false
 let cloudflareLoginPoll = null
@@ -327,6 +367,310 @@ const tunnelGroups = ref([])
 const tunnels = ref([])
 const jumperSearchQuery = ref('')
 const tunnelSearchQuery = ref('')
+const tunnelJumperFilterId = ref(null)
+const gatewayResources = useGatewayResources()
+const {
+  state: gatewayState,
+  loadStatus: gatewayLoadStatus,
+  gatewayLoadState,
+  loadError: gatewayLoadError,
+  rowBusyIds: gatewayRowBusyIds,
+  rowErrors: gatewayRowErrors,
+  expandedErrorIds: gatewayExpandedErrorIds,
+  agentStatsByJumperId,
+} = gatewayResources
+// Resource views resolve bindings against the current tunnel and jumper lists
+// so an invalid binding is shown once in the repair list instead of vanishing.
+const gatewayResourceSplit = computed(() => splitGatewayResources(gatewayState.value?.resources ?? [], {
+  tunnels: tunnels.value,
+  jumpers: jumpers.value,
+}))
+const resourcesByTunnelId = computed(() => buildResourcesByTunnelId(gatewayState.value?.resources ?? [], {
+  tunnels: tunnels.value,
+  jumpers: jumpers.value,
+}))
+const sshResources = computed(() => gatewayResourceSplit.value.servers)
+const legacyResources = computed(() => gatewayResourceSplit.value.legacy)
+const allowedResourcesJumperId = ref(null)
+const allowedResourcesJumper = computed(() => {
+  if (allowedResourcesJumperId.value === null) return null
+  return jumpers.value.find((jumper) => Number(jumper.id) === Number(allowedResourcesJumperId.value)) || null
+})
+const allowedResourcesList = computed(() =>
+  allowedResourcesForJumper(gatewayState.value?.resources ?? [], allowedResourcesJumperId.value),
+)
+const agentResources = computed(() => {
+  const id = Number(editingTunnelId.value)
+  if (!Number.isSafeInteger(id) || id <= 0) return []
+  return resourcesForTunnel(resourcesByTunnelId.value, id)
+})
+
+const batchModal = reactive({ show: false, mode: 'add', jumperId: 0 })
+const rebindResource = ref(null)
+const tunnelDeleteDialog = reactive({
+  visible: false,
+  tunnel: null,
+  resources: [],
+  busy: false,
+  results: [],
+  error: '',
+})
+
+const batchAgentCandidateCounts = computed(() => {
+  const counts = new Map()
+  const list = gatewayState.value?.resources ?? []
+  for (const jumper of jumpers.value) {
+    const id = Number(jumper?.id)
+    if (!Number.isSafeInteger(id) || id <= 0) continue
+    counts.set(id, batchAgentCandidates(tunnels.value, list, id).length)
+  }
+  return counts
+})
+
+function jumperAvailableForBatch(jumperId) {
+  const id = Number(jumperId)
+  if (!Number.isSafeInteger(id) || id <= 0) return null
+  const jumper = jumpers.value.find((item) => Number(item.id) === id)
+  if (!jumper || jumper.needsCredentials) {
+    configMessage.value = t('app.modals.tunnel.jumperUnavailable')
+    return null
+  }
+  return jumper
+}
+
+function openBatchAddForJumper(jumperId) {
+  const jumper = jumperAvailableForBatch(jumperId)
+  if (!jumper) return
+  batchModal.mode = 'add'
+  batchModal.jumperId = Number(jumper.id)
+  batchModal.show = true
+  trackModalOpen('tunnel_batch_add', 'jumpers')
+}
+
+function openBatchAgentForJumper(jumperId) {
+  const jumper = jumperAvailableForBatch(jumperId)
+  if (!jumper) return
+  const candidates = batchAgentCandidates(tunnels.value, gatewayState.value?.resources ?? [], jumper.id)
+  if (!candidates.length) {
+    configMessage.value = t('app.jumpers.actions.batchAgentEmpty')
+    return
+  }
+  batchModal.mode = 'agent'
+  batchModal.jumperId = Number(jumper.id)
+  batchModal.show = true
+  trackModalOpen('tunnel_batch_agent', 'jumpers')
+}
+
+function closeBatchModal() {
+  batchModal.show = false
+}
+
+async function onBatchChanged() {
+  await Promise.all([loadStateFromBackend(), gatewayResources.refresh()])
+}
+
+function openRebindResource(resource) {
+  if (!resource?.id) return
+  if (resource.type === 'ssh' || resource.targetMode !== 'direct') return
+  rebindResource.value = resource
+}
+
+async function onRebound(state) {
+  if (state && typeof state === 'object') gatewayResources.applyState(state)
+  const name = rebindResource.value?.name || ''
+  await Promise.all([loadStateFromBackend(), gatewayResources.refresh()])
+  configMessage.value = t('app.batchAdd.rebindSaved', { name })
+}
+
+function closeTunnelDeleteDialog() {
+  if (tunnelDeleteDialog.busy) return
+  tunnelDeleteDialog.visible = false
+  tunnelDeleteDialog.tunnel = null
+  tunnelDeleteDialog.resources = []
+  tunnelDeleteDialog.results = []
+  tunnelDeleteDialog.error = ''
+}
+
+function syncTunnelDeleteResources() {
+  if (!tunnelDeleteDialog.tunnel) return
+  tunnelDeleteDialog.resources = resourcesForTunnel(resourcesByTunnelId.value, tunnelDeleteDialog.tunnel.id)
+}
+
+async function confirmTunnelDelete(selectedIds) {
+  const dlg = tunnelDeleteDialog
+  if (!dlg.tunnel || dlg.busy) return
+  const tunnel = dlg.tunnel
+  const selected = new Set((selectedIds || []).map(String))
+  dlg.busy = true
+  dlg.error = ''
+  dlg.results = []
+  const results = []
+  try {
+    let failed = false
+    for (const resource of dlg.resources) {
+      if (!selected.has(String(resource.id))) continue
+      const ok = await gatewayResources.removeResource(resource.id)
+      const error = ok ? '' : (gatewayResources.rowErrors.value[String(resource.id)] || t('app.providers.loadFailed'))
+      results.push({ id: resource.id, name: resource.name, ok, error })
+      if (!ok) failed = true
+    }
+    dlg.results = results
+    if (failed) {
+      dlg.error = t('app.batchAdd.deleteCleanupFailed')
+      await Promise.all([gatewayResources.refresh(), loadStateFromBackend()])
+      syncTunnelDeleteResources()
+      return
+    }
+    try {
+      await DeleteTunnel(tunnel.id)
+      logEvent('warn', `Tunnel ${tunnel.name} deleted`)
+      dlg.visible = false
+      dlg.tunnel = null
+      dlg.resources = []
+      dlg.results = []
+      dlg.error = ''
+      await Promise.all([loadStateFromBackend(), gatewayResources.refresh()])
+    } catch (err) {
+      const message = errorMessage(err, `Failed to delete tunnel ${tunnel.name}`)
+      logEvent('error', message)
+      dlg.error = /referenced by a gateway resource/i.test(message) ? t('app.batchAdd.deleteBlocked') : message
+      await Promise.all([gatewayResources.refresh(), loadStateFromBackend()])
+      syncTunnelDeleteResources()
+    }
+  } finally {
+    dlg.busy = false
+  }
+}
+
+function formatGatewayResourceError(message) {
+  const raw = String(message ?? '')
+  const key = {
+    'connection verification required': 'unverified',
+    'associated SSH local tunnel is missing or invalid': 'invalidTarget',
+    'associated SSH jumper is missing or requires credentials': 'invalidTarget',
+    'security policy is missing or incompatible': 'selectPolicy',
+    'resource name already exists': 'duplicateName',
+    PASSWORD_REQUIRED: 'enterPassword',
+    'password required for changed target': 'enterPassword',
+  }[raw]
+  return key ? t(`gateway.${key}`) : raw
+}
+
+function openAllowedResources(jumperId) {
+  const id = Number(jumperId)
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  allowedResourcesJumperId.value = id
+}
+
+function closeAllowedResources() {
+  allowedResourcesJumperId.value = null
+}
+
+async function denyResourceFromAllowed(resource) {
+  if (!resource?.id) return
+  await gatewayResources.setResourceEnabled(resource.id, false)
+}
+
+function updateTunnelSearchQuery(value) {
+  tunnelJumperFilterId.value = null
+  tunnelSearchQuery.value = value
+}
+
+function viewJumperTunnels(jumperId) {
+  const id = Number(jumperId)
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  const jumper = jumpers.value.find((item) => Number(item.id) === id)
+  if (!jumper) return
+  tunnelJumperFilterId.value = id
+  tunnelSearchQuery.value = jumper.name
+  switchPage('tunnels')
+}
+
+const resourceEditor = ref(null)
+const resourceEditorError = ref('')
+const resourceEditorBusy = ref(false)
+
+function resourceEditorPolicyName(policy) {
+  return policy?.name || '—'
+}
+
+function resourceEditorFormatError(message) {
+  const diagnostic = formatGatewayDiagnostic(message, t)
+  if (diagnostic) return diagnostic.summary
+  return formatGatewayResourceError(message)
+}
+
+function handleEditResource(resource) {
+  if (!resource?.id) return
+  if (resource.type !== 'ssh' && resource.targetMode !== 'direct') {
+    const owner = (tunnels.value || []).find((item) =>
+      (resource.tunnelRef && item.syncId && item.syncId === resource.tunnelRef) ||
+      (Number(resource.tunnelId) > 0 && Number(item.id) === Number(resource.tunnelId)),
+    )
+    if (owner) {
+      editTunnel(owner, { focusAgent: true })
+      return
+    }
+  }
+  resourceEditorError.value = ''
+  resourceEditor.value = { row: resource, clone: false }
+}
+
+async function saveEditedResource(input) {
+  if (resourceEditorBusy.value) return
+  resourceEditorBusy.value = true
+  resourceEditorError.value = ''
+  try {
+    await gatewayResources.saveResource(input)
+    resourceEditor.value = null
+  } catch (err) {
+    resourceEditorError.value = String(err?.message ?? err ?? '')
+  } finally {
+    resourceEditorBusy.value = false
+  }
+}
+
+function handleSetResourceEnabled(payload) {
+  if (!payload?.id) return
+  void gatewayResources.setResourceEnabled(payload.id, Boolean(payload.enabled))
+}
+
+function handleTestResource(resource) {
+  if (!resource?.id) return
+  void gatewayResources.testResource(resource.id)
+}
+
+function handleRemoveResource(resource) {
+  if (!resource?.id) return
+  const name = resource.name || String(resource.id)
+  openActionDialog({
+    mode: 'confirm',
+    message: t('app.tunnels.agent.removeConfirm', { name }),
+    confirmButtonClass: 'btn-danger',
+    confirmLabel: t('app.tunnels.actions.delete'),
+    onConfirm: async () => {
+      await gatewayResources.removeResource(resource.id)
+    },
+  })
+}
+
+function configureTunnelAgent(tunnel) {
+  if (!tunnel) return
+  if ((tunnelProvider(tunnel) || 'ssh') !== 'ssh') return
+  editTunnel(tunnel, { focusAgent: true })
+}
+
+function defaultServerPolicyId() {
+  const policies = (gatewayState.value?.policies ?? []).filter((policy) => policy?.type === 'ssh')
+  return (policies.find((policy) => policy.mode === 'readonly') ||
+    policies.find((policy) => policy.mode === 'allowlist'))?.id || ''
+}
+
+function defaultAgentPolicyId() {
+  const policies = (gatewayState.value?.policies ?? []).filter((policy) => policy?.type === 'sql')
+  return (policies.find((policy) => policy.mode === 'readonly') ||
+    policies.find((policy) => policy.mode === 'allowlist'))?.id || ''
+}
 const STATE_SYNC_INTERVAL_MS = 5000
 const TRAFFIC_SYNC_INTERVAL_MS = 1000
 const TRAFFIC_HISTORY_LEN = 40
@@ -389,6 +733,7 @@ const actionDialog = reactive({
   lastResult: null,
 })
 const pendingDeletions = ref([])
+const retryingDeletion = ref(false)
 let licenseStateRevision = 0
 const redeemDialog = reactive({
   visible: false,
@@ -407,6 +752,27 @@ const tunnelTest = reactive({
   message: '',
   debuggable: false,
 })
+const agentTest = reactive({
+  status: 'idle',
+  message: '',
+  token: '',
+  signature: '',
+})
+const agentCli = reactive({
+  status: 'idle',
+  version: '',
+  message: '',
+})
+const agentSaveError = ref('')
+const pendingAgentConfig = ref(null)
+const serverDraftToken = ref('')
+const serverDraftTokenSignature = ref('')
+const serverKeyCheck = ref(null)
+const serverKeyChecking = ref(false)
+let serverKeyCheckSeq = 0
+const tunnelSubmitting = ref(false)
+let tunnelFormEpoch = 0
+let agentPrechecked = false
 const jumperAiDebug = reactive(defaultAIDebugState())
 const tunnelAiDebug = reactive(defaultAIDebugState())
 const tunnelErrorAiDebugStates = reactive({})
@@ -476,19 +842,32 @@ const filteredJumpers = computed(() => {
 })
 
 const filteredTunnels = computed(() => {
+  const jumperId = tunnelJumperFilterId.value
+  if (Number.isSafeInteger(jumperId) && jumperId > 0) {
+    return tunnels.value.filter((tunnel) => {
+      if (tunnelProvider(tunnel) !== 'ssh') return false
+      const ids = Array.isArray(tunnel.jumperIds) ? tunnel.jumperIds.map(Number) : []
+      return ids.includes(jumperId) || Number(tunnel.jumperId) === jumperId
+    })
+  }
   const query = tunnelSearchQuery.value.trim().toLowerCase()
   if (!query) return tunnels.value
 
   return tunnels.value.filter((tunnel) => {
-    const jumperName = getTunnelJumperLabel(tunnel).toLowerCase()
-    return (
-      String(tunnel.name || '').toLowerCase().includes(query) ||
-      String(tunnel.localHost || '').toLowerCase().includes(query) ||
-      String(tunnel.remoteHost || '').toLowerCase().includes(query) ||
-      String(tunnel.publicUrl || '').toLowerCase().includes(query) ||
-      jumperName.includes(query) ||
-      (tunnel.description && tunnel.description.toLowerCase().includes(query))
-    )
+    const provider = tunnelProvider(tunnel)
+    let routeUrl = ''
+    if (provider === 'frp') {
+      const server = frpState.servers.find((s) => s.id === tunnel.frp?.serverId)
+      routeUrl = frpAddress(server, tunnel.mode, tunnel.frp?.remotePort, tunnel.frp?.domain)
+    } else if (provider === 'cloudflare') {
+      routeUrl = describeCloudflareTunnel(tunnel).url
+    } else if (provider === 'devtunnel') {
+      routeUrl = describeDevTunnel(tunnel).url
+    }
+    return tunnelMatchesQuery(tunnel, query, {
+      jumperLabel: getTunnelJumperLabel(tunnel),
+      routeUrl,
+    })
   })
 })
 
@@ -557,6 +936,8 @@ function defaultTunnelForm() {
     publicUrl: '',
     autoStart: false,
     description: '',
+    agent: defaultAgentForm(),
+    server: defaultServerForm(),
   }
 }
 
@@ -868,6 +1249,45 @@ function normalizeTunnelFromBackend(tunnel) {
   }
 }
 
+let lastGatewayRouteSignature = ''
+
+function gatewayRouteSignature() {
+  const jumperPart = (jumpers.value || []).map((jumper) => [
+    Number(jumper?.id) || 0,
+    String(jumper?.name || ''),
+    String(jumper?.host || ''),
+    Number(jumper?.port) || 0,
+    String(jumper?.user || ''),
+    String(jumper?.authType || ''),
+    String(jumper?.keyPath || ''),
+    String(jumper?.agentSocketPath || ''),
+    jumper?.needsCredentials ? 1 : 0,
+  ])
+  const tunnelPart = (tunnels.value || []).map((tunnel) => [
+    Number(tunnel?.id) || 0,
+    String(tunnel?.name || ''),
+    String(tunnel?.provider || 'ssh'),
+    String(tunnel?.mode || ''),
+    normalizeJumperIdList(tunnel?.jumperIds),
+    String(tunnel?.remoteHost || ''),
+    Number(tunnel?.remotePort) || 0,
+    String(tunnel?.localHost || ''),
+    Number(tunnel?.localPort) || 0,
+  ])
+  return JSON.stringify([jumperPart, tunnelPart])
+}
+
+function syncGatewayRouteSnapshot() {
+  const signature = gatewayRouteSignature()
+  if (lastGatewayRouteSignature === '') {
+    lastGatewayRouteSignature = signature
+    return
+  }
+  if (signature === lastGatewayRouteSignature) return
+  lastGatewayRouteSignature = signature
+  void gatewayResources.refresh()
+}
+
 function logEvent(level, message) {
   logs.value.unshift({
     id: nextId(logs.value),
@@ -993,6 +1413,9 @@ async function loadStateFromBackend(options = {}) {
       }
       return item
     })
+    // Route changes invalidate gateway resources even when they came from a
+    // background sync or import rather than a gateway mutation.
+    syncGatewayRouteSnapshot()
   } catch (err) {
     const message = errorMessage(err, 'Failed to load config from backend.')
     if (silent) return
@@ -2258,16 +2681,6 @@ function validateJumperPayload(payload) {
   return ''
 }
 
-function onJumperKeyFileChange(event) {
-  const file = event.target.files && event.target.files[0]
-  if (file) jumperForm.keyPath = file.name
-}
-
-function onInlineJumperKeyFileChange(event) {
-  const file = event.target.files && event.target.files[0]
-  if (file) inlineJumperForm.keyPath = file.name
-}
-
 function openNewJumper() {
   editingJumperId.value = null
   Object.assign(jumperForm, defaultJumperForm())
@@ -2486,9 +2899,15 @@ async function testJumperConnection() {
 }
 
 async function testTunnelConnection() {
+  const epoch = tunnelFormEpoch
   resetInlineJumperValidation()
   tunnelValidationError.value = ''
   resetAIDebugState(tunnelAiDebug)
+
+  if ((tunnelForm.provider || 'ssh') === 'ssh' && tunnelForm.mode === 'server') {
+    await testServerConnection()
+    return
+  }
 
   if (['devtunnel', 'cloudflare', 'frp'].includes(tunnelForm.provider)) {
     const payload = buildTunnelPayloadForTest()
@@ -2509,10 +2928,12 @@ async function testTunnelConnection() {
     tunnelTest.message = t('app.modals.tunnel.testing')
     try {
       await TestTunnelConnectionAPI(payload, null)
+      if (epoch !== tunnelFormEpoch) return
       tunnelTest.status = 'success'
       tunnelTest.message = t('app.modals.tunnel.testPassedLocal')
       tunnelTest.debuggable = false
     } catch (err) {
+      if (epoch !== tunnelFormEpoch) return
       tunnelTest.status = 'error'
       tunnelTest.message = errorMessage(err)
       tunnelTest.debuggable = false
@@ -2543,6 +2964,9 @@ async function testTunnelConnection() {
 
   const payload = buildTunnelPayloadForTest()
   payload.jumperIds = selectedJumperIds
+  if (Number(editingTunnelId.value) > 0) {
+    payload.editingTunnelId = Number(editingTunnelId.value)
+  }
 
   if (!payload.name || !payload.localHost || !payload.localPort) {
     tunnelTest.status = 'error'
@@ -2562,12 +2986,14 @@ async function testTunnelConnection() {
   tunnelTest.message = t('app.modals.tunnel.testing')
   try {
     const result = await TestTunnelConnectionAPI(payload, inlinePayload)
+    if (epoch !== tunnelFormEpoch) return
     const latencyText = formatLatencyLabel(result?.latencyMs)
     tunnelTest.status = 'success'
     tunnelTest.message = t('app.modals.tunnel.testPassedWithLatency', { latency: latencyText })
     tunnelTest.debuggable = false
     logEvent('info', `Connection test passed for tunnel ${payload.name}; latency=${latencyText}`)
   } catch (err) {
+    if (epoch !== tunnelFormEpoch) return
     tunnelTest.status = 'error'
     tunnelTest.message = errorMessage(err)
     tunnelTest.debuggable = AI_DEBUG_ENABLED
@@ -2711,6 +3137,14 @@ function captureProviderDraft(provider) {
     localPort: tunnelForm.localPort,
     remoteHost: tunnelForm.remoteHost,
     remotePort: tunnelForm.remotePort,
+    agent: { ...defaultAgentForm(), ...tunnelForm.agent, password: '' },
+    server: {
+      ...defaultServerForm(),
+      ...tunnelForm.server,
+      password: '',
+      passphrase: '',
+      anyTargetConfirmed: false,
+    },
   }
 }
 
@@ -2785,6 +3219,9 @@ function onTunnelProviderChange(next) {
     if (remotePort >= 1 && remotePort <= 65535) tunnelForm.frpRemotePort = remotePort
   }
   resetTunnelTest()
+  clearAgentVerification()
+  serverDraftToken.value = ''
+  serverDraftTokenSignature.value = ''
   tunnelValidationError.value = ''
   if (next === 'cloudflare') {
     void refreshCloudflareStatus(false)
@@ -2797,8 +3234,11 @@ const providerDrafts = { frp: null, ssh: null, devtunnel: null, cloudflare: null
 
 function openNewTunnel() {
   frpDraftPending.value = false
+  tunnelFormEpoch += 1
   editingTunnelId.value = null
   resetProviderDrafts()
+  resetSSHModeDrafts()
+  resetTunnelAgentState()
   Object.assign(tunnelForm, defaultTunnelForm())
   Object.assign(inlineJumperForm, defaultInlineJumperForm())
   resetInlineJumperValidation()
@@ -2814,6 +3254,23 @@ function openNewTunnel() {
   void loadDevTunnelResources(false)
 }
 
+function openNewTunnelForJumper(jumperId) {
+  const id = Number(jumperId)
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  const jumper = jumpers.value.find((item) => Number(item.id) === id)
+  if (!jumper || jumper.needsCredentials) {
+    configMessage.value = t('app.modals.tunnel.jumperUnavailable')
+    return
+  }
+  openNewTunnel()
+  tunnelForm.provider = 'ssh'
+  tunnelForm.mode = 'local'
+  tunnelForm.jumperIds = [id]
+  tunnelForm.nextJumperId = getNextTunnelJumperCandidate([id])
+  tunnelForm.appendNewJumper = false
+  sshModeDrafts.local = captureSSHModeDraft('local')
+}
+
 function openNewFRPTunnel(server) {
   openNewTunnel()
   onTunnelProviderChange('frp')
@@ -2827,6 +3284,7 @@ function manageFRP() {
   openTunnelProvider('frp')
 }
 function viewFRPTunnels(server) {
+  tunnelJumperFilterId.value = null
   activePage.value = 'tunnels'
   tunnelSearchQuery.value = server.name
 }
@@ -3050,11 +3508,149 @@ function fillTunnelFormFromTunnel(tunnel, nameOverride = null, options = {}) {
   })
 }
 
-function editTunnel(tunnel) {
+const editingTunnelBaseline = ref(null)
+const editingAgentBaseline = ref(null)
+const editingTunnelDuplicates = ref([])
+const duplicateResolving = ref(false)
+const duplicateResolveError = ref('')
+const revealedAgentPassword = ref('')
+const revealingAgentPassword = ref(false)
+const revealAgentPasswordError = ref('')
+let agentPasswordRevealSeq = 0
+let agentPasswordRevealTimer = null
+let hydratingTunnelEdit = false
+
+const tunnelNeedsRestart = computed(() => {
+  if (!editingTunnelId.value || !editingTunnelBaseline.value) return false
+  if (editingTunnelStatus.value !== 'running') return false
+  if ((tunnelForm.provider || 'ssh') !== 'ssh' || tunnelForm.mode !== 'local') return false
+  return tunnelNetworkChanged(editingTunnelBaseline.value, tunnelForm)
+})
+
+function hideRevealedAgentPassword() {
+  agentPasswordRevealSeq += 1
+  if (agentPasswordRevealTimer) {
+    clearTimeout(agentPasswordRevealTimer)
+    agentPasswordRevealTimer = null
+  }
+  revealedAgentPassword.value = ''
+  revealingAgentPassword.value = false
+  revealAgentPasswordError.value = ''
+}
+
+async function revealAgentPassword() {
+  if (revealedAgentPassword.value) {
+    hideRevealedAgentPassword()
+    return
+  }
+  const tunnelId = Number(editingTunnelId.value) || 0
+  const resourceId = String(tunnelForm.agent?.id || '').trim()
+  if (tunnelId <= 0 || !resourceId || revealingAgentPassword.value) return
+  const seq = ++agentPasswordRevealSeq
+  const epoch = tunnelFormEpoch
+  revealingAgentPassword.value = true
+  revealAgentPasswordError.value = ''
+  try {
+    const secret = await RevealTunnelAgentPassword(tunnelId, resourceId)
+    if (seq !== agentPasswordRevealSeq || epoch !== tunnelFormEpoch || !showTunnelModal.value) return
+    if (typeof document !== 'undefined' && (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()))) {
+      hideRevealedAgentPassword()
+      return
+    }
+    revealedAgentPassword.value = String(secret || '')
+    agentPasswordRevealTimer = setTimeout(() => {
+      if (seq === agentPasswordRevealSeq) hideRevealedAgentPassword()
+    }, 30000)
+  } catch (err) {
+    if (seq !== agentPasswordRevealSeq || epoch !== tunnelFormEpoch) return
+    revealAgentPasswordError.value = formatAgentError(String(err?.message ?? err))
+  } finally {
+    if (seq === agentPasswordRevealSeq) revealingAgentPassword.value = false
+  }
+}
+
+async function resolveDuplicateAgents(keepId) {
+  const tunnelId = Number(editingTunnelId.value) || 0
+  const epoch = tunnelFormEpoch
+  const ids = editingTunnelDuplicates.value.map((r) => String(r.id)).filter(Boolean)
+  if (tunnelId <= 0 || !keepId || ids.length < 2 || duplicateResolving.value) return
+  duplicateResolving.value = true
+  duplicateResolveError.value = ''
+  try {
+    await gatewayResources.resolveDuplicateTunnelAgents({
+      tunnelId,
+      keepId: String(keepId),
+      expectedIds: ids,
+    })
+    if (epoch !== tunnelFormEpoch || !showTunnelModal.value || Number(editingTunnelId.value) !== tunnelId) return
+    const tunnel = (tunnels.value || []).find((item) => Number(item.id) === tunnelId)
+    if (tunnel) hydrateTunnelAgentFromGateway(tunnel, false)
+  } catch (err) {
+    if (epoch !== tunnelFormEpoch) return
+    duplicateResolveError.value = formatAgentError(String(err?.message ?? err))
+  } finally {
+    duplicateResolving.value = false
+  }
+}
+
+function hydrateTunnelAgentFromGateway(tunnel, focusAgent) {
+  const bound = boundDatabaseResourcesForTunnel(gatewayState.value?.resources ?? [], tunnel)
+  hideRevealedAgentPassword()
+  duplicateResolveError.value = ''
+  if (bound.length > 1) {
+    editingTunnelDuplicates.value = bound
+    editingAgentBaseline.value = null
+    hydratingTunnelEdit = true
+    try {
+      tunnelForm.agent = defaultAgentForm()
+    } finally {
+      hydratingTunnelEdit = false
+    }
+    return
+  }
+  editingTunnelDuplicates.value = []
+  hydratingTunnelEdit = true
+  try {
+    if (bound.length === 1) {
+      const hydrated = hydrateAgentFormFromResource(bound[0])
+      tunnelForm.agent = hydrated
+      editingAgentBaseline.value = { ...hydrated }
+    } else {
+      const fresh = defaultAgentForm()
+      if (focusAgent) {
+        fresh.enabled = true
+        fresh.policyId = defaultAgentPolicyId()
+        fresh.type = inferDatabaseEngine({ name: tunnelForm.name, remotePort: tunnelForm.remotePort })
+      }
+      tunnelForm.agent = fresh
+      editingAgentBaseline.value = null
+    }
+  } finally {
+    hydratingTunnelEdit = false
+  }
+}
+
+function editTunnel(tunnel, options = {}) {
+  const focusAgent = Boolean(options?.focusAgent)
   frpDraftPending.value = false
+  tunnelFormEpoch += 1
+  const epoch = tunnelFormEpoch
   editingTunnelId.value = tunnel.id
+  editingTunnelBaseline.value = { ...tunnel, jumperIds: normalizeJumperIdList(tunnel.jumperIds) }
+  editingAgentBaseline.value = null
+  editingTunnelDuplicates.value = []
+  duplicateResolveError.value = ''
+  hideRevealedAgentPassword()
   resetProviderDrafts()
-  fillTunnelFormFromTunnel(tunnel)
+  resetSSHModeDrafts()
+  resetTunnelAgentState()
+  hydratingTunnelEdit = true
+  try {
+    Object.assign(tunnelForm, defaultTunnelForm())
+    fillTunnelFormFromTunnel(tunnel)
+  } finally {
+    hydratingTunnelEdit = false
+  }
   Object.assign(inlineJumperForm, defaultInlineJumperForm())
   resetInlineJumperValidation()
   resetTunnelTest()
@@ -3062,6 +3658,16 @@ function editTunnel(tunnel) {
   tunnelValidationError.value = ''
   showTunnelModal.value = true
   trackModalOpen('tunnel_edit', 'tunnels', { tunnel_name: tunnel.name })
+  if ((tunnelProvider(tunnel) || 'ssh') === 'ssh' && (tunnel.mode || 'local') === 'local') {
+    if (gatewayLoadState.value === 'ready') {
+      hydrateTunnelAgentFromGateway(tunnel, focusAgent)
+    } else {
+      void gatewayResources.ensureLoaded().then((ok) => {
+        if (!ok || epoch !== tunnelFormEpoch || !showTunnelModal.value) return
+        hydrateTunnelAgentFromGateway(tunnel, focusAgent)
+      })
+    }
+  }
   if (tunnelProvider(tunnel) === 'devtunnel') {
     void loadDevTunnelResources(false)
     if (tunnel.devTunnel?.tunnelId) void inspectDevTunnelID(tunnel.devTunnel.tunnelId)
@@ -3122,8 +3728,17 @@ function trimJumperChainToPrimary() {
 }
 
 function copyTunnel(tunnel) {
+  tunnelFormEpoch += 1
   editingTunnelId.value = null
+  editingTunnelBaseline.value = null
+  editingAgentBaseline.value = null
+  editingTunnelDuplicates.value = []
+  duplicateResolveError.value = ''
+  hideRevealedAgentPassword()
   resetProviderDrafts()
+  resetSSHModeDrafts()
+  resetTunnelAgentState()
+  Object.assign(tunnelForm, defaultTunnelForm())
   fillTunnelFormFromTunnel(tunnel, `copy-${tunnel.name}`, { clearTunnelId: true })
   Object.assign(inlineJumperForm, defaultInlineJumperForm())
   resetInlineJumperValidation()
@@ -3133,11 +3748,758 @@ function copyTunnel(tunnel) {
   showTunnelModal.value = true
 }
 
+const SSH_MODES = new Set(['local', 'remote', 'dynamic', 'server'])
+const sshModeDrafts = { local: null, remote: null, dynamic: null, server: null }
+
+function resetSSHModeDrafts() {
+  sshModeDrafts.local = null
+  sshModeDrafts.remote = null
+  sshModeDrafts.dynamic = null
+  sshModeDrafts.server = null
+}
+
+function captureSSHModeDraft(mode) {
+  if (!SSH_MODES.has(mode)) return null
+  return {
+    jumperIds: normalizeJumperIdList(tunnelForm.jumperIds),
+    nextJumperId: tunnelForm.nextJumperId,
+    appendNewJumper: tunnelForm.appendNewJumper,
+    localHost: tunnelForm.localHost,
+    localPort: tunnelForm.localPort,
+    remoteHost: tunnelForm.remoteHost,
+    remotePort: tunnelForm.remotePort,
+    agent: { ...defaultAgentForm(), ...tunnelForm.agent, password: '' },
+    server: {
+      ...defaultServerForm(),
+      ...tunnelForm.server,
+      password: '',
+      passphrase: '',
+      anyTargetConfirmed: false,
+    },
+  }
+}
+
+let agentDraftVersion = 0
+let serverDraftVersion = 0
+let applyingInlineJumper = false
+
+function clearAgentVerification() {
+  agentDraftVersion += 1
+  agentTest.status = 'idle'
+  agentTest.message = ''
+  agentTest.token = ''
+  agentTest.signature = ''
+  agentCli.status = 'idle'
+  agentCli.version = ''
+  agentCli.message = ''
+  agentPrechecked = false
+}
+
+function clearTunnelSensitiveDrafts() {
+  hideRevealedAgentPassword()
+  if (tunnelForm.agent) tunnelForm.agent.password = ''
+  if (tunnelForm.server) {
+    tunnelForm.server.password = ''
+    tunnelForm.server.passphrase = ''
+    tunnelForm.server.anyTargetConfirmed = false
+  }
+  clearAgentVerification()
+  agentSaveError.value = ''
+  pendingAgentConfig.value = null
+  serverDraftToken.value = ''
+  serverDraftTokenSignature.value = ''
+  serverKeyCheck.value = null
+  serverKeyChecking.value = false
+  serverKeyCheckSeq += 1
+}
+
+function resetTunnelAgentState() {
+  clearTunnelSensitiveDrafts()
+  tunnelForm.agent = defaultAgentForm()
+  tunnelForm.server = defaultServerForm()
+}
+
+watch(
+  () => [tunnelForm.provider, tunnelForm.mode],
+  ([provider, mode], [prevProvider, prevMode]) => {
+    if (provider !== 'ssh' || prevProvider !== 'ssh') return
+    if (mode === prevMode || !SSH_MODES.has(prevMode) || !SSH_MODES.has(mode)) return
+    sshModeDrafts[prevMode] = captureSSHModeDraft(prevMode)
+    // Leaving a mode must not keep live secrets around for the next mode.
+    tunnelForm.agent.password = ''
+    tunnelForm.server.password = ''
+    tunnelForm.server.passphrase = ''
+    tunnelForm.server.anyTargetConfirmed = false
+    serverKeyCheck.value = null
+    serverKeyChecking.value = false
+    serverKeyCheckSeq += 1
+    tunnelValidationError.value = ''
+    if (mode === 'server') {
+      const draft = sshModeDrafts.server
+      const chain = normalizeJumperIdList(tunnelForm.jumperIds)
+      const available = new Set((jumpers.value || [])
+        .filter((jumper) => jumper && !jumper.needsCredentials)
+        .map((jumper) => Number(jumper.id)))
+      if (draft?.server) {
+        // Restore only non-sensitive server fields. A changed local chain or a
+        // multi-hop/append-in-progress chain requires picking one jumper again.
+        const chainSame = JSON.stringify(normalizeJumperIdList(draft.jumperIds)) === JSON.stringify(chain)
+        const jumperUsable = available.has(Number(draft.server.jumperId))
+        tunnelForm.server = {
+          ...defaultServerForm(),
+          ...draft.server,
+          jumperId: chainSame && jumperUsable ? draft.server.jumperId : '',
+          password: '',
+          passphrase: '',
+          anyTargetConfirmed: false,
+        }
+      } else {
+        const single = chain.length === 1 && !tunnelForm.appendNewJumper && available.has(Number(chain[0])) ? chain[0] : ''
+        tunnelForm.server = {
+          ...defaultServerForm(),
+          jumperId: single || '',
+          policyId: defaultServerPolicyId(),
+        }
+      }
+    } else if (mode === 'local') {
+      const draft = sshModeDrafts.local
+      if (draft) {
+        tunnelForm.jumperIds = [...draft.jumperIds]
+        tunnelForm.nextJumperId = draft.nextJumperId
+        tunnelForm.appendNewJumper = draft.appendNewJumper
+        tunnelForm.localHost = draft.localHost
+        tunnelForm.localPort = draft.localPort
+        tunnelForm.remoteHost = draft.remoteHost
+        tunnelForm.remotePort = draft.remotePort
+        tunnelForm.agent = { ...defaultAgentForm(), ...draft.agent, password: '' }
+      }
+    }
+    resetTunnelTest()
+    clearAgentVerification()
+    serverDraftToken.value = ''
+    serverDraftTokenSignature.value = ''
+  },
+)
+
+watch(
+  () => tunnelForm.agent?.enabled,
+  (enabled) => {
+    if (!enabled) return
+    if (!tunnelForm.agent.policyId) tunnelForm.agent.policyId = defaultAgentPolicyId()
+    if (!tunnelForm.agent.type) {
+      tunnelForm.agent.type = inferDatabaseEngine({ name: tunnelForm.name, remotePort: tunnelForm.remotePort })
+    }
+  },
+)
+
+watch(
+  () => gatewayState.value?.policies,
+  (policies) => {
+    if (!Array.isArray(policies)) return
+    if (tunnelForm.provider === 'ssh' && tunnelForm.mode === 'server' && !tunnelForm.server.policyId) {
+      tunnelForm.server.policyId = defaultServerPolicyId()
+    }
+    if (tunnelForm.agent.enabled && !tunnelForm.agent.policyId) {
+      tunnelForm.agent.policyId = defaultAgentPolicyId()
+    }
+  },
+)
+
+watch(
+  () => databaseCredentialContext(tunnelForm, normalizeJumperIdList(tunnelForm.jumperIds)),
+  () => {
+    if (!applyingInlineJumper && !hydratingTunnelEdit) {
+      tunnelForm.agent.password = ''
+      hideRevealedAgentPassword()
+    }
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => draftSignature({
+    name: tunnelForm.name,
+    provider: tunnelForm.provider,
+    mode: tunnelForm.mode,
+    route: tunnelRouteSnapshot(),
+    appendNewJumper: tunnelForm.appendNewJumper,
+    agent: tunnelForm.agent,
+  }),
+  clearAgentVerification,
+  { flush: 'sync' },
+)
+
+watch(
+  () => serverCredentialContext(tunnelForm.server, [tunnelForm.server.jumperId]),
+  () => {
+    tunnelForm.server.password = ''
+    tunnelForm.server.passphrase = ''
+    clearTunnelServerKeyCheck()
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => [tunnelForm.server.jumperId, tunnelForm.server.targetMode, tunnelForm.server.targetScope],
+  () => { tunnelForm.server.anyTargetConfirmed = false },
+  { flush: 'sync' },
+)
+
+watch(
+  () => draftSignature(buildServerResourceInput(tunnelForm, jumpers.value)),
+  () => {
+    serverDraftVersion += 1
+    serverDraftToken.value = ''
+    serverDraftTokenSignature.value = ''
+    if (tunnelForm.provider === 'ssh' && tunnelForm.mode === 'server') resetTunnelTest()
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  () => tunnelForm.server?.targetMode,
+  (mode) => {
+    if (mode !== 'dynamic') return
+    if (tunnelForm.server.authType === 'password') {
+      tunnelForm.server.authType = 'ssh_key'
+      tunnelForm.server.password = ''
+    }
+    if (tunnelForm.server.keySource === 'auto') {
+      tunnelForm.server.keySource = 'local'
+      tunnelForm.server.passphrase = ''
+    }
+    if (tunnelForm.server.targetScope !== 'any') tunnelForm.server.targetScope = 'whitelist'
+  },
+)
+
+
+function formatAgentError(message) {
+  const raw = String(message ?? '')
+  const key = {
+    TARGET_HOST_REQUIRED: 'errTargetHostRequired',
+    TARGET_HOST_NOT_ALLOWED: 'errTargetHostNotAllowed',
+    INVALID_TARGET_HOST: 'errInvalidTargetHost',
+    TARGET_NOT_ALLOWED: 'errTargetNotAllowed',
+    ANY_TARGET_CONFIRMATION_REQUIRED: 'errAnyTargetConfirmation',
+    DYNAMIC_PASSWORD_UNSUPPORTED: 'errDynamicPasswordUnsupported',
+    INVALID_TARGET_SCOPE: 'errInvalidTargetScope',
+    INVALID_TARGET_MODE: 'errInvalidTargetMode',
+    INVALID_TARGET: 'errInvalidTargetMode',
+    CLI_NOT_INSTALLED: 'cliNotInstalled',
+    CLI_CONNECTION_FAILED: 'cliConnectionFailed',
+    CLI_INVALID_OUTPUT: 'cliInvalidOutput',
+  }[raw]
+  if (key) return t('gateway.' + key)
+  if (raw === 'RESOURCE_CHANGED') return t('app.batchAdd.errResourceChanged')
+  return resourceEditorFormatError(raw)
+}
+
+function tunnelRouteSnapshot() {
+  return tunnelRouteOf(tunnelForm)
+}
+
+function tunnelRouteOf(tunnel) {
+  if (!tunnel) return null
+  return {
+    targetHost: String(tunnel.remoteHost || '').trim(),
+    targetPort: Number(tunnel.remotePort) || 0,
+    jumperIds: normalizeJumperIdList(tunnel.jumperIds),
+  }
+}
+
+function sameTunnelRoute(left, right) {
+  if (!left || !right) return false
+  return left.targetHost === right.targetHost &&
+    left.targetPort === right.targetPort &&
+    JSON.stringify(left.jumperIds) === JSON.stringify(right.jumperIds)
+}
+
+function pendingAgentSnapshotMatches(pending) {
+  const snapshot = pending?.snapshot
+  if (!pending || !snapshot) return false
+  const tunnelId = Number(pending.tunnelId) || 0
+  if (tunnelId <= 0) return false
+  const current = tunnelRouteSnapshot()
+  if (!sameTunnelRoute(current, snapshot)) return false
+  const saved = tunnelRouteOf(tunnels.value.find((item) => Number(item.id) === tunnelId))
+  return sameTunnelRoute(saved, snapshot)
+}
+
+async function checkTunnelServerKey() {
+  if (serverKeyChecking.value) return
+  const input = buildServerResourceInput(tunnelForm, jumpers.value)
+  if (!input.keyPath) {
+    serverKeyCheck.value = { status: 'KEY_EMPTY' }
+    return
+  }
+  if (input.jumperIds.length !== 1) {
+    serverKeyCheck.value = { status: t('app.modals.tunnel.serverJumperRequired') }
+    return
+  }
+  const jumper = (jumpers.value || []).find((item) => Number(item?.id) === Number(input.jumperIds[0]))
+  if (!jumper || jumper.needsCredentials) {
+    serverKeyCheck.value = { status: t('app.modals.tunnel.jumperUnavailable') }
+    return
+  }
+  const seq = ++serverKeyCheckSeq
+  const epoch = tunnelFormEpoch
+  serverKeyChecking.value = true
+  serverKeyCheck.value = { pending: true }
+  try {
+    const reply = await CheckGatewaySSHKey(input)
+    if (seq !== serverKeyCheckSeq || epoch !== tunnelFormEpoch) return
+    serverKeyCheck.value = reply ?? { status: 'CONNECTION_FAILED' }
+  } catch (err) {
+    if (seq !== serverKeyCheckSeq || epoch !== tunnelFormEpoch) return
+    serverKeyCheck.value = { status: errorMessage(err) }
+  } finally {
+    if (seq === serverKeyCheckSeq && epoch === tunnelFormEpoch) serverKeyChecking.value = false
+  }
+}
+
+function clearTunnelServerKeyCheck() {
+  serverKeyCheckSeq += 1
+  serverKeyChecking.value = false
+  serverKeyCheck.value = null
+}
+
+async function testServerConnection() {
+  if (tunnelTest.status === 'testing') return
+  const epoch = tunnelFormEpoch
+  const version = serverDraftVersion
+  const input = buildServerResourceInput(tunnelForm, jumpers.value)
+  const validation = validateServerInput(input, { jumpers: jumpers.value, t, nameLimit: TUNNEL_LIMITS.name, nameUnits })
+  if (validation) {
+    tunnelTest.status = 'error'
+    tunnelTest.message = validation
+    tunnelTest.debuggable = false
+    return
+  }
+  if (input.sshTargetMode === 'dynamic' && !input.testTargetHost) {
+    tunnelTest.status = 'error'
+    tunnelTest.message = formatAgentError('TARGET_HOST_REQUIRED')
+    tunnelTest.debuggable = false
+    return
+  }
+  const signature = draftSignature(input)
+  resetTunnelTest()
+  tunnelTest.status = 'testing'
+  tunnelTest.message = t('app.modals.tunnel.testing')
+  serverDraftToken.value = ''
+  serverDraftTokenSignature.value = ''
+  try {
+    const result = await TestGatewayConnectionDraft(input)
+    if (epoch !== tunnelFormEpoch || version !== serverDraftVersion) return
+    serverDraftToken.value = result?.verificationToken || ''
+    serverDraftTokenSignature.value = signature
+    tunnelTest.status = 'success'
+    tunnelTest.message = t('gateway.tested')
+    tunnelTest.debuggable = false
+  } catch (err) {
+    if (epoch !== tunnelFormEpoch || version !== serverDraftVersion) return
+    tunnelTest.status = 'error'
+    tunnelTest.message = formatAgentError(String(err?.message ?? err))
+    tunnelTest.debuggable = false
+  }
+}
+
+async function testTunnelAgent() {
+  if (agentTest.status === 'testing') return
+  tunnelValidationError.value = ''
+  const epoch = tunnelFormEpoch
+  const version = agentDraftVersion
+  const validation = validateAgentForm(tunnelForm, { t })
+  if (validation) {
+    agentTest.status = 'error'
+    agentTest.message = validation
+    agentTest.token = ''
+    agentTest.signature = ''
+    agentPrechecked = false
+    return
+  }
+  const boundId = Number(pendingAgentConfig.value?.tunnelId) || Number(editingTunnelId.value) || 0
+  const currentRoute = tunnelRouteSnapshot()
+  const savedRoute = boundId > 0 ? tunnelRouteOf(tunnels.value.find((item) => Number(item.id) === boundId)) : null
+  const routeUnchanged = boundId > 0 && sameTunnelRoute(savedRoute, currentRoute)
+  agentTest.status = 'testing'
+  agentTest.message = t('app.modals.tunnel.agentTesting')
+  agentTest.token = ''
+  agentTest.signature = ''
+  agentPrechecked = false
+  if (routeUnchanged) {
+    try {
+      const input = buildAgentResourceInput(tunnelForm, boundId, { tunnels: tunnels.value, resources: gatewayState.value?.resources ?? [] })
+      const result = await TestGatewayConnectionDraft(input)
+      if (epoch !== tunnelFormEpoch || version !== agentDraftVersion) return
+      agentTest.status = 'success'
+      agentTest.message = t('app.modals.tunnel.agentTestPassed')
+      agentTest.token = result?.verificationToken || ''
+      agentTest.signature = draftSignature(input)
+    } catch (err) {
+      if (epoch !== tunnelFormEpoch || version !== agentDraftVersion) return
+      agentTest.status = 'error'
+      agentTest.message = formatAgentError(String(err?.message ?? err))
+      agentTest.token = ''
+      agentTest.signature = ''
+    }
+    return
+  }
+  if (tunnelForm.appendNewJumper) {
+    agentTest.status = 'error'
+    agentTest.message = t('app.modals.tunnel.agentDraftTestPending')
+    return
+  }
+  const chain = normalizeJumperIdList(tunnelForm.jumperIds)
+  if (!chain.length) {
+    agentTest.status = 'error'
+    agentTest.message = t('app.modals.tunnel.testSelectJumper')
+    return
+  }
+  if (!String(tunnelForm.remoteHost || '').trim() || !Number(tunnelForm.remotePort)) {
+    agentTest.status = 'error'
+    agentTest.message = t('app.modals.tunnel.agentTestUnavailable')
+    return
+  }
+  try {
+    await TestGatewayConnectionDraft(buildAgentPrecheckInput(tunnelForm, { resources: gatewayState.value?.resources ?? [], jumpers: jumpers.value }))
+    if (epoch !== tunnelFormEpoch || version !== agentDraftVersion) return
+    agentTest.status = 'success'
+    // A changed route can only be pre-checked against the new target; the
+    // final binding is verified again after the tunnel is saved.
+    agentTest.message = boundId > 0
+      ? t('app.modals.tunnel.agentPrecheckPassed', { target: `${currentRoute.targetHost}:${currentRoute.targetPort}` })
+      : t('app.modals.tunnel.agentTestPassed')
+    agentTest.token = ''
+    agentTest.signature = ''
+    agentPrechecked = true
+  } catch (err) {
+    if (epoch !== tunnelFormEpoch || version !== agentDraftVersion) return
+    agentTest.status = 'error'
+    agentTest.message = formatAgentError(String(err?.message ?? err))
+    agentTest.token = ''
+    agentTest.signature = ''
+  }
+}
+
+async function detectTunnelAgentCli() {
+  if (agentCli.status === 'checking') return
+  const epoch = tunnelFormEpoch
+  const version = agentDraftVersion
+  const type = tunnelForm.agent?.type || inferDatabaseEngine({ name: tunnelForm.name, remotePort: tunnelForm.remotePort })
+  if (!type) {
+    agentCli.status = 'error'
+    agentCli.version = ''
+    agentCli.message = t('app.modals.tunnel.agentTypeRequired')
+    return
+  }
+  const boundId = Number(pendingAgentConfig.value?.tunnelId) || Number(editingTunnelId.value) || 0
+  const saved = tunnels.value.find((item) => Number(item.id) === boundId)
+  const tunnelId = sameTunnelRoute(tunnelRouteSnapshot(), tunnelRouteOf(saved)) ? boundId : 0
+  if (!tunnelId && tunnelForm.appendNewJumper) {
+    agentCli.status = 'error'
+    agentCli.version = ''
+    agentCli.message = t('app.modals.tunnel.agentDraftTestPending')
+    return
+  }
+  const chain = normalizeJumperIdList(tunnelForm.jumperIds)
+  if (!tunnelId && !chain.length) {
+    agentCli.status = 'error'
+    agentCli.version = ''
+    agentCli.message = t('app.modals.tunnel.testSelectJumper')
+    return
+  }
+  agentCli.status = 'checking'
+  agentCli.version = ''
+  agentCli.message = ''
+  try {
+    const query = tunnelId > 0
+      ? {
+          type,
+          cliPath: String(tunnelForm.agent?.cliPath || '').trim(),
+          tunnelId,
+          targetPort: Number(tunnelForm.remotePort) || 0,
+          jumperIds: [],
+          jumperRefs: [],
+          force: false,
+        }
+      : {
+          type,
+          cliPath: String(tunnelForm.agent?.cliPath || '').trim(),
+          tunnelId: 0,
+          targetPort: Number(tunnelForm.remotePort) || 0,
+          jumperIds: chain,
+          jumperRefs: serverJumperRefs(chain, jumpers.value),
+          force: false,
+        }
+    const report = await DetectGatewayCLI(query)
+    if (epoch !== tunnelFormEpoch || version !== agentDraftVersion) return
+    if (report?.status === 'cliFound') {
+      agentCli.status = 'ready'
+      agentCli.version = report.version || ''
+    } else if (report?.status === 'cliNotInstalled') {
+      agentCli.status = 'missing'
+      agentCli.message = t('gateway.cliNotInstalled')
+    } else {
+      agentCli.status = 'error'
+      agentCli.message = report?.status ? t('gateway.' + report.status) : t('gateway.cliConnectionFailed')
+    }
+  } catch (err) {
+    if (epoch !== tunnelFormEpoch || version !== agentDraftVersion) return
+    agentCli.status = 'error'
+    agentCli.message = formatAgentError(String(err?.message ?? err))
+  }
+}
+
+async function refreshTunnelAfterAgentSave() {
+  await loadStateFromBackend()
+  await gatewayResources.refresh()
+}
+
+async function persistServerResource() {
+  if (tunnelSubmitting.value) return
+  tunnelValidationError.value = ''
+  const epoch = tunnelFormEpoch
+  const input = buildServerResourceInput(tunnelForm, jumpers.value)
+  const validation = validateServerInput(input, { jumpers: jumpers.value, t, nameLimit: TUNNEL_LIMITS.name, nameUnits })
+  if (validation) {
+    tunnelValidationError.value = validation
+    return
+  }
+  let verificationToken = ''
+  if (serverDraftToken.value && serverDraftTokenSignature.value === draftSignature(input)) {
+    verificationToken = serverDraftToken.value
+  }
+  input.verificationToken = verificationToken
+  // The ticket is one-shot: clear it before submitting so a failed request can
+  // never resend a token the backend already consumed.
+  serverDraftToken.value = ''
+  serverDraftTokenSignature.value = ''
+  tunnelSubmitting.value = true
+  try {
+    await gatewayResources.saveResource(input)
+    await loadStateFromBackend()
+    if (epoch !== tunnelFormEpoch) return
+    closeTunnelModal()
+  } catch (err) {
+    if (epoch !== tunnelFormEpoch) return
+    if (verificationToken) resetTunnelTest()
+    tunnelValidationError.value = formatAgentError(String(err?.message ?? err))
+  } finally {
+    tunnelSubmitting.value = false
+  }
+}
+
+async function runAgentConfigStage(tunnelId, submission = {
+  form: tunnelForm,
+  route: tunnelRouteSnapshot(),
+  verification: { ...agentTest, prechecked: agentPrechecked },
+  baseline: editingAgentBaseline.value,
+}) {
+  const id = Number(tunnelId) || 0
+  if (id <= 0) return false
+  const epoch = tunnelFormEpoch
+  agentSaveError.value = ''
+  const { form, route, verification, baseline = null } = submission
+  const agent = form?.agent || {}
+  const wantEnabled = Boolean(agent.enabled)
+  const existingId = String(agent.id || pendingAgentConfig.value?.savedResourceId || '').trim()
+  const fieldsChanged = !existingId || agentFormFieldsChanged(baseline, agent) || !sameTunnelRoute(tunnelRouteOf(editingTunnelBaseline.value), route)
+  const input = buildAgentResourceInput(form, id, { tunnels: tunnels.value, resources: gatewayState.value?.resources ?? [] })
+  if (existingId && !input.id) input.id = existingId
+  const signature = draftSignature(input)
+
+  try {
+    // Case 1: Only toggling authorization OFF on an existing record (preserve account & password, no test).
+    if (!wantEnabled && existingId && !fieldsChanged) {
+      if (baseline?.enabled) {
+        const disabledOk = await gatewayResources.setResourceEnabled(existingId, false)
+        if (!disabledOk) {
+          const reason = gatewayResources.rowErrors.value?.[String(existingId)] || 'RESOURCE_CHANGED'
+          throw new Error(reason)
+        }
+      }
+      pendingAgentConfig.value = null
+      await loadStateFromBackend()
+      await gatewayResources.refresh()
+      if (epoch === tunnelFormEpoch) {
+        showTunnelModal.value = false
+        clearTunnelSensitiveDrafts()
+      }
+      return true
+    }
+
+    const saved = tunnels.value.find((item) => Number(item.id) === id)
+    if (!sameTunnelRoute(tunnelRouteOf(saved), route)) throw new Error('RESOURCE_CHANGED')
+
+    let confirmedId = existingId
+    // Save account fields when creating or when any field/route changed (skip if already saved in prior attempt).
+    const alreadySavedThisRound = Boolean(pendingAgentConfig.value?.savedResourceId && !fieldsChanged)
+    if (!alreadySavedThisRound && (fieldsChanged || !confirmedId)) {
+      let verificationToken = ''
+      if (verification?.token && verification.signature === signature) {
+        verificationToken = verification.token
+      } else if (wantEnabled || verification?.prechecked) {
+        // Explicit Save with "Allow Agent" ON auto-verifies when no matching test token exists.
+        const draft = await TestGatewayConnectionDraft({ ...input, verificationToken: '' })
+        verificationToken = draft?.verificationToken || ''
+      }
+      agentTest.token = ''
+      agentTest.signature = ''
+      const updatedState = await gatewayResources.saveResource({ ...input, verificationToken })
+      const ownerTunnel = tunnels.value.find((item) => Number(item.id) === id) || { id }
+      const boundAfter = boundDatabaseResourcesForTunnel(updatedState?.resources ?? gatewayState.value?.resources ?? [], ownerTunnel)
+      confirmedId = String(input.id || boundAfter[0]?.id || '').trim()
+      if (confirmedId) {
+        tunnelForm.agent.id = confirmedId
+      }
+    }
+
+    // Apply explicit authorization choice after save succeeds.
+    if (wantEnabled && confirmedId) {
+      const enabledOk = await gatewayResources.setResourceEnabled(confirmedId, true)
+      if (!enabledOk) {
+        if (epoch !== tunnelFormEpoch) return false
+        const reason = gatewayResources.rowErrors.value?.[String(confirmedId)]
+        agentSaveError.value = reason ? formatAgentError(reason) : t('app.modals.tunnel.agentSavedEnableFailed')
+        agentTest.status = 'error'
+        agentTest.message = agentSaveError.value
+        pendingAgentConfig.value = {
+          tunnelId: id,
+          name: form.name,
+          resourceId: confirmedId,
+          savedResourceId: confirmedId,
+          snapshot: route,
+        }
+        await gatewayResources.refresh()
+        return false
+      }
+    } else if (!wantEnabled && confirmedId && baseline?.enabled) {
+      const disabledOk = await gatewayResources.setResourceEnabled(confirmedId, false)
+      if (!disabledOk) {
+        if (epoch !== tunnelFormEpoch) return false
+        const reason = gatewayResources.rowErrors.value?.[String(confirmedId)] || 'RESOURCE_CHANGED'
+        agentSaveError.value = formatAgentError(reason)
+        agentTest.status = 'error'
+        agentTest.message = agentSaveError.value
+        pendingAgentConfig.value = {
+          tunnelId: id,
+          name: form.name,
+          resourceId: confirmedId,
+          savedResourceId: confirmedId,
+          snapshot: route,
+        }
+        await gatewayResources.refresh()
+        return false
+      }
+    }
+
+    agentPrechecked = false
+    agentTest.status = 'success'
+    agentTest.message = wantEnabled
+      ? t('app.modals.tunnel.agentAllowedSaved')
+      : t('app.modals.tunnel.agentSavedNotAllowed')
+    pendingAgentConfig.value = null
+    await loadStateFromBackend()
+    await gatewayResources.refresh()
+    configMessage.value = agentTest.message
+    if (epoch === tunnelFormEpoch) {
+      showTunnelModal.value = false
+      clearTunnelSensitiveDrafts()
+    }
+    return true
+  } catch (err) {
+    agentTest.token = ''
+    agentTest.signature = ''
+    agentPrechecked = true
+    if (epoch !== tunnelFormEpoch) return false
+    agentSaveError.value = formatAgentError(String(err?.message ?? err))
+    agentTest.status = 'error'
+    agentTest.message = agentSaveError.value
+    pendingAgentConfig.value = {
+      tunnelId: id,
+      name: form.name,
+      resourceId: String(input.id || ''),
+      savedResourceId: pendingAgentConfig.value?.savedResourceId || '',
+      snapshot: route,
+    }
+    return false
+  }
+}
+
+async function retryAgentConfig() {
+  if (tunnelSubmitting.value) return
+  const pending = pendingAgentConfig.value
+  const tunnelId = Number(pending?.tunnelId) || Number(editingTunnelId.value) || 0
+  if (tunnelId <= 0) return
+  const validation = validateAgentForm(tunnelForm, { t })
+  if (validation) {
+    agentSaveError.value = validation
+    return
+  }
+  if (pending?.snapshot && !pendingAgentSnapshotMatches(pending)) {
+    agentSaveError.value = t('app.modals.tunnel.agentRetryContextChanged')
+    return
+  }
+  tunnelSubmitting.value = true
+  try {
+    await runAgentConfigStage(tunnelId)
+  } finally {
+    tunnelSubmitting.value = false
+  }
+}
+
+async function keepTunnelOnly() {
+  if (tunnelSubmitting.value) return
+  tunnelSubmitting.value = true
+  try {
+    await loadStateFromBackend()
+    void gatewayResources.refresh()
+    closeTunnelModal()
+  } finally {
+    tunnelSubmitting.value = false
+  }
+}
+
 async function saveTunnel() {
   await persistTunnel()
 }
 
+function tunnelMatchesPayload(tunnel, payload) {
+  if (!tunnel || tunnelProvider(tunnel) !== 'ssh') return false
+  if (String(tunnel.name || '').trim() !== String(payload.name || '').trim()) return false
+  if (String(tunnel.mode || 'local') !== String(payload.mode || 'local')) return false
+  const sameChain = JSON.stringify(normalizeJumperIdList(tunnel.jumperIds)) === JSON.stringify(normalizeJumperIdList(payload.jumperIds))
+  if (!sameChain) return false
+  if (String(tunnel.localHost || '').trim() !== String(payload.localHost || '').trim() ||
+    Number(tunnel.localPort || 0) !== Number(payload.localPort || 0) ||
+    Number(tunnel.groupId || 0) !== Number(payload.groupId || 0) ||
+    String(tunnel.description || '').trim() !== String(payload.description || '').trim() ||
+    !!tunnel.autoStart !== !!payload.autoStart) return false
+  return String(tunnel.remoteHost || '').trim() === String(payload.remoteHost || '').trim() &&
+    Number(tunnel.remotePort || 0) === Number(payload.remotePort || 0)
+}
+
+async function resolveTunnelWriteTimeout(err, payload, selectCandidate) {
+  // Wails emits this message when the bridge timed out waiting for its reply.
+  // Business errors from Go must be shown directly.
+  if (payload.provider !== 'ssh' ||
+    !/^Call to (?:main\.App\.(?:CreateTunnel|UpdateTunnel)|method -?\d+) timed out\. Request ID: .+$/.test(err?.message || '')) throw err
+  try {
+    const state = await GetState()
+    const candidates = (state?.tunnels || []).filter((item) =>
+      selectCandidate(item) && tunnelMatchesPayload(item, payload))
+    if (candidates.length === 1) return candidates[0]
+  } catch {
+    // Preserve the original timeout if the state fetch also fails.
+  }
+  throw err
+}
+
 async function persistTunnel() {
+  if (tunnelSubmitting.value) return
+  if (tunnelTest.status === 'testing' || agentTest?.status === 'testing') return
+  if (pendingAgentConfig.value) return
+  const epoch = tunnelFormEpoch
   const editor = document.getElementById('tunnel-editor-form')
   const provider = tunnelForm.provider || 'ssh'
   const nameInput = editor?.querySelector('#tunnel-name')
@@ -3147,6 +4509,16 @@ async function persistTunnel() {
     nameInput.setCustomValidity(invalid ? t('app.frp.nameAsProxyInvalid') : '')
   }
   if (editor && !editor.reportValidity()) return
+  if (provider === 'ssh' && tunnelForm.mode === 'server') {
+    if (editingTunnelId.value) {
+      // Server mode only exists for newly created connections. Editing an
+      // existing tunnel must never silently create an extra standalone server.
+      tunnelValidationError.value = t('app.modals.tunnel.serverModeCreateOnly')
+      return
+    }
+    await persistServerResource()
+    return
+  }
   if (provider === 'devtunnel' && tunnelForm.resourceError) {
     tunnelValidationError.value = tunnelForm.resourceError
     return
@@ -3154,27 +4526,39 @@ async function persistTunnel() {
   let selectedJumperIds = normalizeJumperIdList(tunnelForm.jumperIds)
   resetInlineJumperValidation()
   tunnelValidationError.value = ''
-
-  try {
-    if (provider === 'ssh' && tunnelForm.appendNewJumper) {
-      const inlinePayload = buildJumperPayload(inlineJumperForm)
-      const inlineError = validateJumperPayload(inlinePayload)
-      if (inlineError) {
-        inlineJumperValidationError.value = inlineError
-        return
-      }
-
-      const createdJumper = await CreateJumper(inlinePayload)
-      selectedJumperIds = [...selectedJumperIds, createdJumper.id]
-      tunnelForm.jumperIds = selectedJumperIds
-      logEvent('info', `Jumper ${createdJumper.name} created from New Tunnel`)
+  const isSSHLocal = provider === 'ssh' && tunnelForm.mode === 'local'
+  const hasExistingAgent = isSSHLocal && Boolean(tunnelForm.agent?.id)
+  const wantAgentEnabled = isSSHLocal && Boolean(tunnelForm.agent?.enabled)
+  const agentBaseline = editingAgentBaseline.value
+  const routeChanged = Boolean(editingTunnelId.value && editingTunnelBaseline.value && tunnelRouteChanged(editingTunnelBaseline.value, tunnelForm))
+  const agentChanged = isSSHLocal && (
+    wantAgentEnabled !== Boolean(agentBaseline?.enabled) ||
+    (hasExistingAgent && agentFormFieldsChanged(agentBaseline, tunnelForm.agent)) ||
+    (!hasExistingAgent && wantAgentEnabled)
+  )
+  const withAgent = isSSHLocal && (agentChanged || (hasExistingAgent && routeChanged))
+  if (isSSHLocal && editingTunnelDuplicates.value.length > 1 && agentChanged) {
+    tunnelValidationError.value = t('app.modals.tunnel.duplicateAgentsMustResolve')
+    return
+  }
+  if (withAgent && (wantAgentEnabled || agentFormFieldsChanged(agentBaseline, tunnelForm.agent))) {
+    const agentError = validateAgentForm(tunnelForm, { t })
+    if (agentError) {
+      tunnelValidationError.value = agentError
+      return
     }
+  }
 
-    const editingStatus = editingTunnelId.value
-      ? tunnels.value.find((item) => item.id === editingTunnelId.value)?.status || 'stopped'
-      : 'stopped'
-    const payload = buildTunnelPayload(editingStatus === 'busy' ? 'stopped' : editingStatus)
-    if (provider === 'ssh') payload.jumperIds = selectedJumperIds
+  const editingId = editingTunnelId.value
+  const editingStatus = tunnels.value.find((item) => item.id === editingId)?.status || 'stopped'
+  const payload = buildTunnelPayload(editingStatus === 'busy' ? 'stopped' : editingStatus)
+  const agentForm = withAgent ? { ...tunnelForm.agent } : null
+  const verification = withAgent ? { ...agentTest, prechecked: agentPrechecked } : null
+  const appendJumper = provider === 'ssh' && tunnelForm.appendNewJumper
+  if (provider === 'ssh') payload.jumperIds = selectedJumperIds
+
+  tunnelSubmitting.value = true
+  try {
     const owner = provider === 'devtunnel'
       ? devTunnelServiceOwner(tunnels.value, payload.devTunnel?.tunnelId, editingTunnelId.value)
       : provider === 'cloudflare' ? cloudflareHostnameOwner(tunnels.value, payload.cloudflare?.hostname, editingTunnelId.value) : null
@@ -3189,7 +4573,7 @@ async function persistTunnel() {
       tunnelValidationError.value = 'Tunnel name must be <= 20 chars or <= 10 Chinese chars.'
       return
     }
-    if (provider === 'ssh' && !payload.jumperIds.length) return
+    if (provider === 'ssh' && !payload.jumperIds.length && !appendJumper) return
     if (provider === 'ssh' && payload.mode !== 'dynamic' && (!payload.remoteHost || !payload.remotePort)) return
     if (provider === 'devtunnel' && !isValidTargetHost(payload.localHost)) {
       tunnelValidationError.value = t('app.modals.tunnel.invalidTargetHost')
@@ -3237,18 +4621,117 @@ async function persistTunnel() {
       }
     }
 
-    if (editingTunnelId.value) {
-      await UpdateTunnel(editingTunnelId.value, payload)
-      logEvent('info', `Tunnel ${payload.name} updated`)
+    if (appendJumper) {
+      const inlinePayload = buildJumperPayload(inlineJumperForm)
+      const inlineError = validateJumperPayload(inlinePayload)
+      if (inlineError) {
+        inlineJumperValidationError.value = inlineError
+        return
+      }
+      const createdJumper = await CreateJumper(inlinePayload)
+      selectedJumperIds = [...selectedJumperIds, createdJumper.id]
+      payload.jumperIds = selectedJumperIds
+      // The user entered the credential for this route including the new hop.
+      applyingInlineJumper = true
+      try {
+        tunnelForm.jumperIds = [...selectedJumperIds]
+        tunnelForm.appendNewJumper = false
+        tunnelForm.nextJumperId = getNextTunnelJumperCandidate(selectedJumperIds)
+      } finally {
+        applyingInlineJumper = false
+      }
+      if (!jumpers.value.some((item) => Number(item.id) === Number(createdJumper.id))) {
+        jumpers.value = [...jumpers.value, createdJumper]
+      }
+      logEvent('info', `Jumper ${createdJumper.name} created from New Tunnel`)
+    }
+
+    const tunnelChanged = !editingId ||
+      !isSSHLocal ||
+      !editingTunnelBaseline.value ||
+      appendJumper ||
+      tunnelNetworkChanged(editingTunnelBaseline.value, tunnelForm) ||
+      tunnelMetadataChanged(editingTunnelBaseline.value, tunnelForm)
+
+    if (editingId && !tunnelChanged && !withAgent) {
+      showTunnelModal.value = false
+      clearTunnelSensitiveDrafts()
+      return
+    }
+
+    let savedTunnel
+    if (editingId) {
+      if (!tunnelChanged) {
+        // Only Agent configuration/authorization changed: skip UpdateTunnel so
+        // a running SSH local tunnel is never interrupted.
+        savedTunnel = tunnels.value.find((item) => Number(item.id) === Number(editingId)) || { id: editingId, name: payload.name }
+      } else if (isSSHLocal) {
+        const smartRes = await UpdateTunnelSmart(editingId, payload)
+        if (smartRes?.action === 'rolled_back') {
+          tunnelValidationError.value = t('app.modals.tunnel.restartRolledBack', { error: smartRes.error || '' })
+          await loadStateFromBackend()
+          return
+        }
+        if (smartRes?.action === 'rollback_failed') {
+          tunnelValidationError.value = t('app.modals.tunnel.restartRollbackFailed', { error: smartRes.error || '' })
+          await loadStateFromBackend()
+          return
+        }
+        savedTunnel = smartRes?.tunnel || { id: editingId, name: payload.name }
+        logEvent('info', `Tunnel ${payload.name} updated (${smartRes?.action || 'ok'})`)
+      } else {
+        try {
+          savedTunnel = await UpdateTunnel(editingId, payload)
+        } catch (err) {
+          savedTunnel = await resolveTunnelWriteTimeout(err, payload, (item) => Number(item.id) === Number(editingId))
+        }
+        logEvent('info', `Tunnel ${payload.name} updated`)
+      }
     } else {
-      await CreateTunnel(payload)
+      const knownTunnelIds = new Set(tunnels.value.map((item) => Number(item.id)))
+      try {
+        savedTunnel = await CreateTunnel(payload)
+      } catch (err) {
+        savedTunnel = await resolveTunnelWriteTimeout(err, payload, (item) => !knownTunnelIds.has(Number(item.id)))
+      }
       logEvent('info', `Tunnel ${payload.name} created`)
+    }
+
+    if (withAgent) {
+      const tunnelId = Number(savedTunnel?.id) || 0
+      const routeSnapshot = tunnelRouteOf(payload)
+      const submission = { form: { ...payload, agent: agentForm }, route: routeSnapshot, verification, baseline: agentBaseline }
+      if (tunnelId <= 0) {
+        agentSaveError.value = t('gateway.errConnectionFailed')
+        pendingAgentConfig.value = {
+          tunnelId: 0,
+          name: payload.name,
+          resourceId: '',
+          snapshot: routeSnapshot,
+        }
+        await refreshTunnelAfterAgentSave()
+        return
+      }
+      pendingAgentConfig.value = {
+        tunnelId,
+        name: savedTunnel?.name || payload.name,
+        resourceId: '',
+        snapshot: routeSnapshot,
+      }
+      editingTunnelId.value = tunnelId
+      await refreshTunnelAfterAgentSave()
+      await runAgentConfigStage(tunnelId, submission)
+      return
     }
 
     await loadStateFromBackend()
     showTunnelModal.value = false
+    clearTunnelSensitiveDrafts()
   } catch (err) {
+    if (epoch !== tunnelFormEpoch) return
     tunnelValidationError.value = errorMessage(err)
+  } finally {
+    tunnelSubmitting.value = false
   }
 }
 
@@ -3257,10 +4740,11 @@ async function toggleTunnel(tunnel) {
     return
   }
 
-  const shouldStart = tunnel.status === 'stopped' || tunnel.status === 'error'
+  const isStopAction = tunnel.status === 'running' || tunnel.status === 'reconnecting'
+  const shouldStart = !isStopAction
   const runningLimit = proLicense.isPro ? 0 : FREE_PLAN_RUNNING_LIMIT
   const pendingStartCount = [...pendingTunnelActions.values()].filter((action) => action === 'start').length
-  if (runningLimit > 0 && tunnel.status !== 'running' && Number(activeSlots.value) + pendingStartCount >= runningLimit) {
+  if (runningLimit > 0 && shouldStart && Number(activeSlots.value) + pendingStartCount >= runningLimit) {
     const message = t('config.messages.freePlanRunningLimit', { limit: runningLimit })
     openActionDialog({
       mode: 'confirm',
@@ -3447,20 +4931,13 @@ function deleteTunnel(tunnel) {
   trackTunnelAction('delete', tunnel.name)
   const provider = tunnel.provider || 'ssh'
   if (provider === 'ssh') {
-    openActionDialog({
-      mode: 'confirm',
-      message: t('app.confirmations.deleteTunnel', { name: tunnel.name }),
-      confirmButtonClass: 'btn-danger',
-      onConfirm: async () => {
-        try {
-          await DeleteTunnel(tunnel.id)
-          await loadStateFromBackend()
-          logEvent('warn', `Tunnel ${tunnel.name} deleted`)
-        } catch (err) {
-          logEvent('error', errorMessage(err, `Failed to delete tunnel ${tunnel.name}`))
-        }
-      },
-    })
+    const associated = resourcesForTunnel(resourcesByTunnelId.value, tunnel.id)
+    tunnelDeleteDialog.tunnel = tunnel
+    tunnelDeleteDialog.resources = [...associated]
+    tunnelDeleteDialog.results = []
+    tunnelDeleteDialog.error = ''
+    tunnelDeleteDialog.busy = false
+    tunnelDeleteDialog.visible = true
     return
   }
   actionDialog.kind = 'service-delete'
@@ -3554,13 +5031,26 @@ async function refreshPendingDeletions() {
 }
 
 async function retryPendingDeletion(operationID) {
+  if (retryingDeletion.value) return
+  retryingDeletion.value = true
   try {
     const result = await RetryDeletionCleanup(operationID)
-    if (result?.detail) logEvent('error', result.detail)
-    await loadStateFromBackend()
+    if (result?.status === 'completed') {
+      configMessage.value = t('app.deletion.cleanupCompleted')
+      await loadStateFromBackend()
+    } else {
+      const message = result?.errorCategory === 'account_mismatch'
+        ? t('app.deletion.cleanupAccountMismatch')
+        : deletionText(result)
+      configMessage.value = message
+      logEvent('error', result?.detail || message)
+    }
     await refreshPendingDeletions()
   } catch (err) {
-    logEvent('error', errorMessage(err))
+    configMessage.value = errorMessage(err)
+    logEvent('error', configMessage.value)
+  } finally {
+    retryingDeletion.value = false
   }
 }
 
@@ -3650,7 +5140,7 @@ function deleteTunnelGroup(group) {
       try {
         tunnelGroupModalError.value = ''
         await DeleteGroup(group.id)
-        await loadStateFromBackend()
+        await Promise.all([loadStateFromBackend(), gatewayResources.refresh()])
         logEvent('warn', `Tunnel group ${group.name} deleted`)
       } catch (err) {
         const message = errorMessage(err, `Failed to delete tunnel group ${group.name}`)
@@ -3737,6 +5227,12 @@ function deleteJumper(jumper) {
 }
 
 onMounted(async () => {
+  gatewayResources.startGatewayEvents()
+  stopMcpDesktopChanged = EventsOn('mcp:desktop-changed', () => {
+    void loadStateFromBackend({ silent: true })
+    void gatewayResources.refresh()
+  })
+  void gatewayResources.ensureLoaded()
   void refreshFRP().catch(err => logEvent('error', String(err)))
   stopCloudStatus = EventsOn('cloud-sync:status', (status) => {
     cloudSyncStatus.value = status
@@ -3815,11 +5311,21 @@ onMounted(async () => {
     trafficMonitorEnabled.value = true
   }
   startTrafficSync()
+  window.addEventListener('blur', hideRevealedAgentPassword)
+  document.addEventListener('visibilitychange', onAgentPasswordVisibilityChange)
   void checkForUpdatesSilently()
   void refreshPendingDeletions()
 })
 
+function onAgentPasswordVisibilityChange() {
+  if (document.hidden) hideRevealedAgentPassword()
+}
+
 onBeforeUnmount(() => {
+  window.removeEventListener('blur', hideRevealedAgentPassword)
+  document.removeEventListener('visibilitychange', onAgentPasswordVisibilityChange)
+  gatewayResources.stopGatewayEvents()
+  stopMcpDesktopChanged?.()
   stopCloudStatus?.()
   stopCloudApplied?.()
   stopDevTunnelLogin?.()
@@ -3862,9 +5368,17 @@ function closeJumperModal() {
   resetAIDebugState(jumperAiDebug)
 }
 
+const tunnelRouteLocked = computed(() => !!pendingAgentConfig.value)
+
 function closeTunnelModal() {
   frpDraftPending.value = false
   showTunnelModal.value = false
+  tunnelSubmitting.value = false
+  tunnelFormEpoch += 1
+  resetTunnelAgentState()
+  resetSSHModeDrafts()
+  Object.assign(tunnelForm, defaultTunnelForm())
+  resetTunnelTest()
   resetAIDebugState(tunnelAiDebug)
 }
 </script>
@@ -3931,8 +5445,8 @@ function closeTunnelModal() {
           </div>
           <div v-if="pendingDeletions.length" class="deletion-banner" role="status">
             <span>{{ t('app.deletion.pendingBanner') }}</span>
-            <button type="button" class="btn btn-sm" @click="retryPendingDeletion(pendingDeletions[0].operationId)">
-              {{ t('app.deletion.retryCleanup') }}
+            <button type="button" class="btn btn-sm" :disabled="retryingDeletion" :aria-busy="retryingDeletion" @click="retryPendingDeletion(pendingDeletions[0].operationId)">
+              {{ t(retryingDeletion ? 'app.deletion.cleaningUp' : 'app.deletion.retryCleanup') }}
             </button>
           </div>
           <OverviewPage
@@ -3950,6 +5464,8 @@ function closeTunnelModal() {
             @toggle-tunnel="toggleTunnel"
             @open-tunnels="switchPage('tunnels')"
           />
+
+          <GatewayPage v-if="activePage === 'gateway'" :jumper-open="showJumperModal" @edit-resource="handleEditResource" />
 
           <ProvidersPage
             v-if="activePage === 'providers'"
@@ -3971,6 +5487,9 @@ function closeTunnelModal() {
             :dev-tunnel-detail="devTunnelDetail"
             :dev-tunnel-create-error="devTunnelCreateError"
             :dev-tunnel-region-probe="devTunnelRegionProbe"
+            :gateway-load-state="gatewayLoadState"
+            :agent-stats-by-jumper-id="agentStatsByJumperId"
+            :agent-candidate-counts="batchAgentCandidateCounts"
             @update:tab="providerTab = $event"
             @update-search-query="jumperSearchQuery = $event"
             @import-jumper="openImportJumper"
@@ -3978,6 +5497,12 @@ function closeTunnelModal() {
             @copy-jumper="copyJumper"
             @edit-jumper="editJumper"
             @delete-jumper="deleteJumper"
+            @view-jumper-tunnels="viewJumperTunnels"
+            @view-allowed-resources="openAllowedResources"
+            @new-tunnel-for-jumper="openNewTunnelForJumper"
+            @batch-add-for-jumper="openBatchAddForJumper"
+            @batch-agent-for-jumper="openBatchAgentForJumper"
+            @retry-gateway="gatewayResources.refresh()"
             @refresh-devtunnel="checkDevTunnel"
             @install-devtunnel="installDevTunnel"
             @cancel-devtunnel-install="cancelDevTunnelInstall"
@@ -4036,7 +5561,16 @@ function closeTunnelModal() {
             :get-tunnel-jumper-label="getTunnelJumperLabel"
             :describe-dev-tunnel="describeDevTunnel"
             :describe-cloudflare="describeCloudflareTunnel"
-            @update-search-query="tunnelSearchQuery = $event"
+            :resources-by-tunnel-id="resourcesByTunnelId"
+            :ssh-resources="sshResources"
+            :legacy-resources="legacyResources"
+            :gateway-load-state="gatewayLoadState"
+            :row-busy-ids="gatewayRowBusyIds"
+            :row-errors="gatewayRowErrors"
+            :jumpers="jumpers"
+            :policies="gatewayState?.policies || []"
+            :format-error="formatGatewayResourceError"
+            @update-search-query="updateTunnelSearchQuery"
             @toggle-tunnel="toggleTunnel"
             @copy-tunnel="copyTunnel"
             @edit-tunnel="editTunnel"
@@ -4048,6 +5582,13 @@ function closeTunnelModal() {
             @delete-group="deleteTunnelGroup"
             @move-tunnel-to-group="moveTunnelToGroup"
             @open-provider="openTunnelProvider"
+            @edit-resource="handleEditResource"
+            @set-resource-enabled="handleSetResourceEnabled"
+            @remove-resource="handleRemoveResource"
+            @test-resource="handleTestResource"
+            @configure-agent="configureTunnelAgent"
+            @rebind-resource="openRebindResource"
+            @retry-gateway="gatewayResources.refresh()"
           />
 
           <LogsPage
@@ -4223,6 +5764,61 @@ function closeTunnelModal() {
       @report-content="reportAIDebugContent('saved_tunnel', selectedAIDebugTunnelState)"
     />
 
+      <AllowedResourcesModal
+        :show="allowedResourcesJumperId !== null"
+        :jumper-name="allowedResourcesJumper?.name || ''"
+        :resources="allowedResourcesList"
+        :policies="gatewayState?.policies || []"
+        :busy-ids="gatewayRowBusyIds"
+        :row-errors="gatewayRowErrors"
+        :format-error="formatGatewayResourceError"
+        @close="closeAllowedResources"
+        @deny="denyResourceFromAllowed"
+        @edit-resource="handleEditResource"
+      />
+      <GatewayConnectionEditor
+        v-if="resourceEditor"
+        v-bind="resourceEditor"
+        :state="gatewayState"
+        :groups="tunnelGroups"
+        :error="resourceEditorError"
+        :busy="resourceEditorBusy"
+        :policy-name="resourceEditorPolicyName"
+        :format-error="resourceEditorFormatError"
+        @close="resourceEditor = null; resourceEditorError = ''"
+        @save="saveEditedResource"
+      />
+      <SSHBatchModal
+        :show="batchModal.show"
+        :mode="batchModal.mode"
+        :jumper-id="batchModal.jumperId"
+        :jumpers="jumpers"
+        :tunnels="tunnels"
+        :gateway-state="gatewayState"
+        @close="closeBatchModal"
+        @changed="onBatchChanged"
+      />
+      <RebindResourceModal
+        :show="!!rebindResource"
+        :resource="rebindResource"
+        :tunnels="tunnels"
+        :resources="gatewayState?.resources || []"
+        :policies="gatewayState?.policies || []"
+        :jumpers="jumpers"
+        @close="rebindResource = null"
+        @changed="onRebound"
+      />
+      <TunnelDeleteDialog
+        :show="tunnelDeleteDialog.visible"
+        :tunnel="tunnelDeleteDialog.tunnel"
+        :resources="tunnelDeleteDialog.resources"
+        :busy="tunnelDeleteDialog.busy"
+        :results="tunnelDeleteDialog.results"
+        :error="tunnelDeleteDialog.error"
+        @close="closeTunnelDeleteDialog"
+        @confirm="confirmTunnelDelete"
+      />
+
     <ProPurchaseDialog
       v-if="redeemDialog.visible"
       v-model:code="redeemDialog.code"
@@ -4253,7 +5849,6 @@ function closeTunnelModal() {
       @submit="saveJumper"
       @toggle-basic="showJumperBasic = !showJumperBasic"
       @toggle-advanced="showJumperAdvanced = !showJumperAdvanced"
-      @key-file-change="onJumperKeyFileChange"
       @test-connection="testJumperConnection"
       @ai-debug="runJumperAIDebug"
       @report-ai-content="reportAIDebugContent('jumper', jumperAiDebug)"
@@ -4303,7 +5898,26 @@ function closeTunnelModal() {
       :cloudflare-account-state="cloudflareStatus.accountState || ''"
       :cloudflare-zones="cloudflareZones"
       :editing-tunnel-status="editingTunnelStatus"
+      :gateway-state="gatewayState"
+      :agent-resources="agentResources"
+      :agent-test="agentTest"
+      :agent-cli="agentCli"
+      :agent-save-error="agentSaveError"
+      :needs-restart="tunnelNeedsRestart"
+      :duplicate-agents="editingTunnelDuplicates"
+      :duplicate-resolving="duplicateResolving"
+      :duplicate-resolve-error="duplicateResolveError"
+      :revealed-agent-password="revealedAgentPassword"
+      :revealing-agent-password="revealingAgentPassword"
+      :reveal-agent-password-error="revealAgentPasswordError"
+      :server-key-check="serverKeyCheck"
+      :server-key-checking="serverKeyChecking"
+      :locked="tunnelRouteLocked"
+      :saving="tunnelSubmitting"
       @close="closeTunnelModal"
+      @reveal-agent-password="revealAgentPassword"
+      @hide-agent-password="hideRevealedAgentPassword"
+      @resolve-duplicate-agents="resolveDuplicateAgents"
       @manage-frp="manageFRP"
       @manage-devtunnel-ids="manageDevTunnelIDs"
       @refresh-devtunnel-resources="loadDevTunnelResources(true)"
@@ -4321,10 +5935,16 @@ function closeTunnelModal() {
       @move-jumper="moveJumperInTunnelChain"
       @trim-jumpers-to-primary="trimJumperChainToPrimary"
       @remove-jumper="removeJumperFromTunnelChain"
-      @inline-key-file-change="onInlineJumperKeyFileChange"
       @test-connection="testTunnelConnection"
       @ai-debug="runTunnelAIDebug"
       @report-ai-content="reportAIDebugContent('tunnel', tunnelAiDebug)"
+      @test-agent="testTunnelAgent"
+      @detect-agent-cli="detectTunnelAgentCli"
+      @edit-resource="handleEditResource"
+      @retry-agent-config="retryAgentConfig"
+      @keep-tunnel-only="keepTunnelOnly"
+      @check-server-key="checkTunnelServerKey"
+      @clear-server-key-check="clearTunnelServerKeyCheck"
     />
 
     <TunnelGroupModal

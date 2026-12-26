@@ -1111,32 +1111,8 @@ func makeHostKeyCallback(bypass bool) (ssh.HostKeyCallback, error) {
 }
 
 func loadPrivateSigner(keyPath, passphrase string) (ssh.Signer, error) {
-	resolvedPath, err := resolveKeyPath(keyPath)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := os.ReadFile(resolvedPath)
-	if err != nil {
-		return nil, fmt.Errorf("read key file failed (%s): %w", resolvedPath, err)
-	}
-
-	if passphrase != "" {
-		signer, passErr := ssh.ParsePrivateKeyWithPassphrase(raw, []byte(passphrase))
-		if passErr == nil {
-			return signer, nil
-		}
-		signer, keyErr := ssh.ParsePrivateKey(raw)
-		if keyErr == nil {
-			return signer, nil
-		}
-		return nil, fmt.Errorf("parse key failed: %v / %v", passErr, keyErr)
-	}
-
-	signer, err := ssh.ParsePrivateKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("parse key failed: %w", err)
-	}
-	return signer, nil
+	signer, _, err := InspectPrivateKey(keyPath, passphrase)
+	return signer, err
 }
 
 func resolveKeyPath(path string) (string, error) {

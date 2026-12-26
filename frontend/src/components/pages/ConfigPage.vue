@@ -1,4 +1,5 @@
 <script setup>
+import BootstrapSelect from '../common/BootstrapSelect.vue'
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CardHeader from '../common/CardHeader.vue'
@@ -330,13 +331,7 @@ function openReleasePage() {
           <dl class="lt-kv config-kv">
             <dt class="text-body-secondary">{{ t('config.language') }}</dt>
             <dd>
-              <select v-model="$i18n.locale" class="form-select form-select-sm config-appearance-select" :aria-label="t('config.language')" aria-describedby="config-language-desc">
-                <option value="en">English</option>
-                <option value="zh-CN">简体中文</option>
-                <option value="zh-TW">繁體中文（台灣）</option>
-                <option value="zh-HK">繁體中文（香港）</option>
-                <option value="ru">Русский</option>
-              </select>
+              <BootstrapSelect v-model="$i18n.locale" class="config-appearance-select" size="sm" :aria-label="t('config.language')" aria-describedby="config-language-desc" :options="[{value:'en',label:'English'},{value:'zh-CN',label:'简体中文'},{value:'zh-TW',label:'繁體中文（台灣）'},{value:'zh-HK',label:'繁體中文（香港）'},{value:'ru',label:'Русский'}]" />
               <small id="config-language-desc">{{ t('config.languageDesc') }}</small>
             </dd>
             <dt class="text-body-secondary">{{ t('config.brandColor') }}</dt>
@@ -577,6 +572,9 @@ function openReleasePage() {
         </div>
         <div class="modal-footer dialog-actions">
           <div class="dialog-right-actions">
+            <button type="button" class="btn btn-outline-secondary" @click="$emit('close-update-check-dialog')">
+              {{ t('app.common.close') }}
+            </button>
             <button
               v-if="updateCheckDialog.mode === 'updateAvailable'"
               type="button"
@@ -584,9 +582,6 @@ function openReleasePage() {
               @click="openReleasePage"
             >
               {{ t('config.openDownloadPage') }}
-            </button>
-            <button type="button" class="btn btn-outline-secondary" @click="$emit('close-update-check-dialog')">
-              {{ t('app.common.close') }}
             </button>
           </div>
         </div>

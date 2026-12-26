@@ -8,6 +8,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createI18n } from 'vue-i18n'
+import { buildAgentStatsByJumperId, allowedResourcesForJumper } from '../src/utils/gateway-resources.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const zh = JSON.parse(readFileSync(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'))
@@ -78,9 +79,9 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.match(html, /alpha, beta, gamma/)
     assert.match(html, /1 条关联/)
     assert.match(html, />未关联</)
-    assert.match(html, /克隆配置/)
+    assert.match(html, />复制</)
     assert.match(html, /bi-pencil/)
-    assert.doesNotMatch(html, /bi-copy|bi-trash3|复制到剪贴板/)
+    assert.doesNotMatch(html, /复制到剪贴板/)
     assert.match(html, /匹配 5 \/ 共 6/)
     assert.match(html, /flyml-db/)
     const empty = await renderToString(appFor(JumpersPage, { jumpers: [], totalCount: 0, tunnels: [], searchQuery: '' }))
@@ -94,6 +95,85 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.match(source, /emit\('copy-jumper', jumper\)/)
     assert.match(source, /emit\('delete-jumper', jumper\)/)
     assert.doesNotMatch(source, /\.filter\(/)
+    assert.match(source, /emit\('new-tunnel-for-jumper', jumper\.id\)/)
+    assert.match(source, /emit\('batch-add-for-jumper', jumper\.id\)/)
+    assert.match(source, /emit\('batch-agent-for-jumper', jumper\.id\)/)
+    assert.match(source, /emit\('view-jumper-tunnels', jumper\.id\)/)
+    assert.match(source, /emit\('view-allowed-resources', jumper\.id\)/)
+
+    // P1: second line shows the Agent statistic from the shared snapshot.
+    const statsResources = [
+      { id: 'R1', name: 'orders-db', type: 'mysql', enabled: true, verified: true, problem: '', jumperIds: [1], tunnelId: 11, resolvedHost: 'db.internal', resolvedPort: 3306, username: 'reader', policyId: 'p1' },
+      { id: 'R2', name: 'reports-db', type: 'mysql', enabled: true, verified: true, problem: '', jumperIds: [1, 2], tunnelId: 12, resolvedHost: 'report.internal', resolvedPort: 3306, username: 'report', policyId: 'p2' },
+      { id: 'R3', name: 'jump-server', type: 'ssh', enabled: true, verified: true, problem: '', jumperIds: [2, 3], targetMode: 'direct', sshTargetMode: 'fixed', resolvedHost: '10.0.0.9', resolvedPort: 22, username: 'ops', policyId: 'p3' },
+      { id: 'R4', name: 'disabled-db', type: 'postgres', enabled: false, verified: true, problem: '', jumperIds: [1], tunnelId: 13 },
+    ]
+    const stats = buildAgentStatsByJumperId(statsResources)
+    assert.equal(stats.get(1).total, 2)
+    assert.equal(stats.get(2).total, 2)
+    assert.equal(stats.get(3).total, 1)
+    const statsHtml = await renderToString(appFor(JumpersPage, {
+      jumpers, totalCount: jumpers.length, tunnels, searchQuery: '', gatewayLoadState: 'ready', agentStatsByJumperId: stats,
+    }))
+    const headHtml = statsHtml.match(/<thead>[\s\S]*?<\/thead>/)?.[0] || ''
+    assert.equal((headHtml.match(/<th\b/g) || []).length, 5)
+    assert.match(headHtml, /名称/)
+    assert.match(headHtml, /连接地址/)
+    assert.match(headHtml, /认证/)
+    assert.match(headHtml, /隧道/)
+    assert.match(headHtml, /操作/)
+    const rowOf = (name) => statsHtml.match(new RegExp(`${name}[\\s\\S]*?</tr>`))?.[0] || ''
+    assert.match(rowOf('flyml-net'), /Agent 已开 2/)
+    assert.match(rowOf('flyml-net'), /3 条关联/)
+    assert.match(rowOf('flyml-db'), /Agent 已开 2/)
+    assert.match(rowOf('agent-box'), /Agent 已开 1/)
+    assert.match(rowOf('win-box'), /Agent 已开 0/)
+    assert.match(statsHtml, /已允许 Agent 访问的连接 2 条，服务器 0 条，数据库 2 条/)
+    assert.match(statsHtml, /已允许 Agent 访问的连接 1 条，服务器 1 条，数据库 0 条/)
+    assert.match(statsHtml, /aria-label="已允许 Agent 访问的连接 2 条，服务器 0 条，数据库 2 条"/)
+    const loadingHtml = await renderToString(appFor(JumpersPage, { jumpers, totalCount: jumpers.length, tunnels, searchQuery: '' }))
+    assert.match(loadingHtml, /Agent …/)
+    const errorHtml = await renderToString(appFor(JumpersPage, {
+      jumpers, totalCount: jumpers.length, tunnels, searchQuery: '', gatewayLoadState: 'error',
+    }))
+    assert.match(errorHtml, /状态未知 \/ 重试/)
+    assert.match(errorHtml, /Agent 统计加载失败，点击重试/)
+
+    // P1: allowed-resources dialog lists every allowed connection with its own actions.
+    const { default: AllowedResourcesModal } = await server.ssrLoadModule('/src/components/modals/AllowedResourcesModal.vue')
+    const allowed = allowedResourcesForJumper(statsResources, 1)
+    assert.deepEqual(allowed.map((item) => item.id), ['R1', 'R2'])
+    const modalContext = {}
+    const modalHtml = await renderToString(appFor(AllowedResourcesModal, {
+      show: true,
+      jumperName: 'flyml-net',
+      resources: allowed,
+      policies: [{ id: 'p1', name: 'readonly' }, { id: 'p2', name: 'analyst' }],
+      rowErrors: { R2: 'connection verification required' },
+    }), modalContext)
+    const modalBody = modalContext.teleports?.body || ''
+    assert.equal(modalHtml.includes('已允许 Agent 访问 · flyml-net'), false)
+    assert.match(modalBody, /已允许 Agent 访问 · flyml-net/)
+    assert.match(modalBody, /orders-db/)
+    assert.match(modalBody, /reports-db/)
+    assert.match(modalBody, /db\.internal:3306/)
+    assert.match(modalBody, /report\.internal:3306/)
+    assert.match(modalBody, /数据库 · MySQL/)
+    assert.match(modalBody, /账号：reader/)
+    assert.match(modalBody, /策略：readonly/)
+    assert.match(modalBody, /策略：analyst/)
+    assert.match(modalBody, /connection verification required/)
+    assert.equal((modalBody.match(/禁止访问/g) || []).length, 2)
+    assert.equal((modalBody.match(/>\s*编辑\s*</g) || []).length, 2)
+    const emptyContext = {}
+    await renderToString(appFor(AllowedResourcesModal, { show: true, jumperName: 'flyml-net', resources: [] }), emptyContext)
+    assert.match(emptyContext.teleports?.body || '', /暂无已允许 Agent 访问的连接。/)
+    const appSourceP1 = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
+    assert.match(appSourceP1, /gatewayResources\.startGatewayEvents\(\)/)
+    assert.match(appSourceP1, /void gatewayResources\.ensureLoaded\(\)/)
+    assert.match(appSourceP1, /@view-jumper-tunnels="viewJumperTunnels"/)
+    assert.match(appSourceP1, /@view-allowed-resources="openAllowedResources"/)
+    assert.match(appSourceP1, /@retry-gateway="gatewayResources\.refresh\(\)"/)
 
     const appSource = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
     const start = appSource.indexOf('function jumperMatchesQuery(')
@@ -124,7 +204,7 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.match(providersSource, /cloudflareSearchQuery/)
 
     const { default: Header } = await server.ssrLoadModule('/src/components/layout/AppTopHeader.vue')
-    const providersHeader = await renderToString(appFor(Header, { activePage: 'providers', currentPage: { title: '提供方', subtitle: '管理连接提供方' } }, 'zh-CN'))
+    const providersHeader = await renderToString(appFor(Header, { activePage: 'providers', currentPage: { title: '服务商', subtitle: '管理连接服务商' } }, 'zh-CN'))
     assert.doesNotMatch(providersHeader, /新建跳板机|导入/)
     const tunnelsHeader = await renderToString(appFor(Header, { activePage: 'tunnels', currentPage: { title: '隧道', subtitle: '' } }, 'en'))
     assert.match(tunnelsHeader, /New Tunnel/)
@@ -220,10 +300,10 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.doesNotMatch(auth, /Login required|exit status|账号操作|已登录/)
     assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?刷新/)
     assert.match(auth, /<button[^>]*disabled[^>]*>[\s\S]*?\+ 新建 ID/)
-    assert.match(auth, /<button[^>]*disabled[^>]*>\s*详情\s*<\/button>/)
-    assert.match(auth, /<button[^>]*disabled[^>]*>\s*使用此 ID 新建隧道\s*<\/button>/)
-    assert.match(auth, /<button[^>]*disabled[^>]*>\s*删除 Tunnel ID\s*<\/button>/)
-    assert.match(auth, /<button(?![^>]*disabled)[^>]*>\s*复制 Tunnel ID\s*<\/button>/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>(?:<i[^>]*><\/i>)?\s*详情\s*<\/button>/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>(?:<i[^>]*><\/i>)?\s*使用此 ID 新建隧道\s*<\/button>/)
+    assert.match(auth, /<button[^>]*disabled[^>]*>(?:<i[^>]*><\/i>)?\s*删除 Tunnel ID\s*<\/button>/)
+    assert.match(auth, /<button(?![^>]*disabled)[^>]*>(?:<i[^>]*><\/i>)?\s*复制 Tunnel ID\s*<\/button>/)
 
     const signedOut = await renderToString(appFor(Dev, {
       status: { installed: true, accountState: 'signed_out' },
@@ -260,7 +340,7 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.match(cfHtml, /1 条关联/)
     assert.match(cfHtml, /0123…def/)
     assert.match(cfHtml, /0123456789abcdef/)
-    assert.match(cfHtml, /<button[^>]*disabled[^>]*>\s*使用此 ID 新建隧道\s*<\/button>/)
+    assert.match(cfHtml, /<button[^>]*disabled[^>]*>(?:<i[^>]*><\/i>)?\s*使用此 ID 新建隧道\s*<\/button>/)
     const domainProps = {
       status: { installed: true, accountState: 'signed_in' },
       zones: { state: 'ready', items: [{ name: 'authorized.example' }, { name: 'second.example' }, { name: 'third.example' }] },
@@ -315,7 +395,7 @@ test('provider pages share one resource layout and keep existing actions', async
         menuLabel: '更多操作',
         primary: { label: '编辑', icon: 'bi-pencil', disabled: false },
         items: [
-          { key: 'clone', label: '克隆配置' },
+          { key: 'clone', label: '复制' },
           { key: 'delete', label: '删除', danger: true, disabled: true, separatorBefore: true },
         ],
       },
@@ -326,7 +406,7 @@ test('provider pages share one resource layout and keep existing actions', async
     assert.match(menuHtml, /data-bs-toggle="dropdown"/)
     const more = menuHtml.match(/<button[^>]*aria-label="更多操作"[^>]*>/)?.[0] || ''
     assert.doesNotMatch(more, /tooltip/)
-    assert.match(menuHtml, /<button(?=[^>]*disabled)(?=[^>]*text-danger)[^>]*>\s*删除\s*<\/button>/)
+    assert.match(menuHtml, /<button(?=[^>]*disabled)(?=[^>]*text-danger)[^>]*>(?:<!---->|<i[^>]*><\/i>)?\s*删除\s*<\/button>/)
   } finally {
     await server.close()
   }

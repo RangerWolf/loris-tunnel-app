@@ -1,4 +1,5 @@
 <script setup>
+import BootstrapSelect from '../common/BootstrapSelect.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ParseFRPCImport } from '../../../wailsjs/go/main/App'
@@ -110,14 +111,11 @@ defineExpose({ save, canImport })
       <div class="row g-2 mt-1">
         <div class="col-md-6">
           <label class="form-label" for="frpc-server-mode">{{ t('app.modals.importTunnel.jumperAction') }}</label>
-          <select id="frpc-server-mode" v-model="mode" class="form-select" :disabled="busy">
-            <option value="new">{{ t('app.frpImport.newServer') }}</option>
-            <option v-if="matches.length" value="existing">{{ t('app.frpImport.existingServer') }}</option>
-          </select>
+          <BootstrapSelect id="frpc-server-mode" v-model="mode" :disabled="busy" :options="[{value:'new',label:t('app.frpImport.newServer')},...(matches.length?[{value:'existing',label:t('app.frpImport.existingServer')}]:[])]" />
         </div>
         <div v-if="mode === 'existing'" class="col-md-6">
           <label class="form-label" for="frpc-existing-server">{{ t('app.frp.server') }}</label>
-          <select id="frpc-existing-server" v-model="selectedServerID" class="form-select" :disabled="busy"><option v-for="server in matches" :key="server.id" :value="server.id">{{ server.name }} ({{ server.host }}:{{ server.port }})</option></select>
+          <BootstrapSelect id="frpc-existing-server" v-model="selectedServerID" :disabled="busy" :options="matches.map(s=>({value:s.id,label:s.name,description:s.host+':'+s.port}))" />
         </div>
         <div v-if="mode === 'new'" class="col-md-6">
           <label class="form-label" for="frpc-server-name">{{ t('app.frp.name') }}</label>

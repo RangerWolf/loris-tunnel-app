@@ -12,7 +12,7 @@ test('latency states cover all providers and never display stale failed measurem
     for (const state of ['failed', 'timeout']) {
       assert.equal(latencyLabel({ ...tunnel, latencyState: state }, t, format), '—')
     }
-    for (const [state, label] of Object.entries({ auth_required: 'authRequired', restricted: 'restricted', measuring: 'measuring' })) {
+    for (const [state, label] of Object.entries({ auth_required: 'authRequired', access_unknown: 'accessUnknown', restricted: 'restricted', measuring: 'measuring' })) {
       assert.equal(latencyLabel({ ...tunnel, latencyState: state }, t, format), `app.tunnels.latency.${label}`)
     }
   }

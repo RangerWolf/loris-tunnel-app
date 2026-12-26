@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-const commandTimeout = 45 * time.Second
+const (
+	commandTimeout    = 45 * time.Second
+	preflightCacheTTL = time.Minute
+)
 
 // Status is the CLI and account snapshot shown on the Providers page.
 type Status struct {
@@ -44,6 +47,9 @@ type Client struct {
 	version       string
 	versionPath   string
 	versionMod    int64
+	signedInAt    time.Time
+	signedInPath  string
+	signedInMod   int64
 	loginCmd      *exec.Cmd
 	loginPhase    string
 	loginURL      string
@@ -99,6 +105,11 @@ func (c *Client) Inspect(ctx context.Context) (Status, error) {
 	if status.AccountState == "signed_in" && c.loginWasRejected() {
 		status.AccountState = "expired"
 	}
+	if status.AccountState == "signed_in" {
+		c.noteSignedIn(path)
+	} else {
+		c.clearSignedIn()
+	}
 	return status, nil
 }
 
@@ -150,6 +161,7 @@ func (c *Client) noteLoginRejected(state string) {
 	}
 	c.mu.Lock()
 	c.loginRejected = true
+	c.signedInAt = time.Time{}
 	c.mu.Unlock()
 }
 
@@ -159,8 +171,51 @@ func (c *Client) clearLoginRejected() {
 	c.mu.Unlock()
 }
 
+func (c *Client) noteSignedIn(path string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.loginRejected {
+		c.signedInAt = time.Now()
+		c.signedInPath = path
+		c.signedInMod = info.ModTime().UnixNano()
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) clearSignedIn() {
+	c.mu.Lock()
+	c.signedInAt = time.Time{}
+	c.signedInPath = ""
+	c.signedInMod = 0
+	c.mu.Unlock()
+}
+
+func (c *Client) hasFreshPreflight(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	mod := info.ModTime().UnixNano()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.loginRejected || c.signedInAt.IsZero() {
+		return false
+	}
+	return c.signedInPath == path && c.signedInMod == mod && time.Since(c.signedInAt) < preflightCacheTTL
+}
+
 // Preflight rejects start attempts that cannot host yet.
 func (c *Client) Preflight(ctx context.Context) error {
+	path, _, err := c.resolve()
+	if err != nil {
+		return fmt.Errorf("dev tunnel cli is not installed")
+	}
+	if c.hasFreshPreflight(path) {
+		return nil
+	}
 	status, err := c.Inspect(ctx)
 	if err != nil {
 		return err
@@ -287,6 +342,7 @@ func (c *Client) Logout(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dev tunnel cli is not installed")
 	}
+	c.clearSignedIn()
 	_, err = c.run(ctx, path, "user", "logout")
 	if err == nil {
 		c.clearLoginRejected()
@@ -436,7 +492,6 @@ func (c *Client) deleteRemote(ctx context.Context, tunnelID string, force bool) 
 }
 
 // DeletePort removes one published port. A missing port is success.
-// -f only skips the CLI prompt; tunnel deletion uses DeleteRemoteGuarded instead.
 func (c *Client) DeletePort(ctx context.Context, tunnelID string, port int) error {
 	if !validTunnelID(tunnelID) {
 		return fmt.Errorf("invalid dev tunnel id")
@@ -448,7 +503,7 @@ func (c *Client) DeletePort(ctx context.Context, tunnelID string, port int) erro
 	if err != nil {
 		return fmt.Errorf("dev tunnel cli is not installed")
 	}
-	out, err := c.run(ctx, path, "port", "delete", tunnelID, "-p", strconv.Itoa(port), "-f")
+	out, err := c.run(ctx, path, "port", "delete", tunnelID, "-p", strconv.Itoa(port))
 	if err == nil {
 		return nil
 	}

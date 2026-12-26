@@ -54,14 +54,18 @@ test('both pages render spinner and disabled action only while pending', async (
       props.runningTunnels = [devTunnel]
       const running = await render()
       assert.doesNotMatch(running, /class="(?=[^"]*status-badge)[^"]*\b(?:error|busy)\b/, page)
-      assert.match(running, /data-bs-title="[^"]*Consecutive public probe failures[^"]*Public request timed out[^"]*"[^>]*>(?:<!--\[-->)?—/, page)
       if (page === 'TunnelsPage') {
-        assert.match(running, /class="running status-badge"[^>]*><span>Running<\/span>/)
+        assert.match(running, /title="[^"]*Consecutive public probe failures[^"]*Public request timed out[^"]*"[^>]*><span class="running lt-status-dot"/, page)
+        assert.match(running, /<span class="running lt-status-dot"[^>]*><\/span><span class="lt-row-status-text">Running<\/span>/, page)
+        assert.doesNotMatch(running, /class="busy lt-status-dot"/, page)
         props.tunnels = [{ ...devTunnel, status: 'auth_required' }]
         const blocked = await render()
-        assert.match(blocked, /class="(?=[^"]*\berror\b)(?=[^"]*status-badge-expandable)[^"]*"[^>]*><span>Error<\/span>/)
+        assert.match(blocked, /class="lt-row-status lt-row-status-btn"[^>]*aria-expanded="false"/)
+        assert.match(blocked, /<span class="error lt-status-dot"[^>]*><\/span><span class="lt-row-status-text">Error<\/span>/)
         assert.match(blocked, /Auth required/)
         assert.doesNotMatch(blocked, /Consecutive public probe failures/)
+      } else {
+        assert.match(running, /data-bs-title="[^"]*Consecutive public probe failures[^"]*Public request timed out[^"]*"[^>]*>(?:<!--\[-->)?—/, page)
       }
     }
   } finally {

@@ -58,6 +58,7 @@ See [screenshot documentation](screenshots/README.md) for the existing capture w
 - **Tunnel management** — create, edit, duplicate, group, start, and stop tunnels independently.
 - **Connection recovery** — automatic reconnection and optional tunnel auto-start; launch at login is configured separately.
 - **SSH tools** — local, remote, and SOCKS5 forwarding, multi-hop jump hosts, SSH command and SSH config import, connection testing, and SSH route latency comparison.
+- **Local MCP (Beta)** — give compatible agents policy-controlled access to authorized SSH servers, private databases, and selected tunnel management tools.
 - **Monitoring** — connection status, latency, traffic monitoring, and activity logs, with availability depending on the provider.
 - **Cloud backup and restore** — back up the configuration file and restore cloud versions with an active Pro license; automatic backup is off by default.
 - **Desktop preferences** — light and dark themes; English, Simplified Chinese, Traditional Chinese (Taiwan and Hong Kong), and Russian interfaces.
@@ -73,8 +74,8 @@ See [screenshot documentation](screenshots/README.md) for the existing capture w
 
 ### Download
 
-- **Windows**: [Microsoft Store](https://apps.microsoft.com/detail/9nsmf69f8kdt?hl=en-US&gl=US), or the `.exe` installer from [Releases](../../releases).
-- **macOS**: the `.dmg` installer from [Releases](../../releases).
+- **Windows**: [Microsoft Store](https://apps.microsoft.com/detail/9nsmf69f8kdt?hl=en-US&gl=US), or the `.exe` installer from [GitHub Releases](https://github.com/RangerWolf/loris-tunnel-app/releases).
+- **macOS**: the `.dmg` installer from [GitHub Releases](https://github.com/RangerWolf/loris-tunnel-app/releases).
 
 ### First Tunnel
 
@@ -84,6 +85,18 @@ See [screenshot documentation](screenshots/README.md) for the existing capture w
 4. Start the tunnel and inspect its status and logs. For published services, check the reported address and test it from the intended client.
 
 A reachable local service, a running tunnel, and a publicly reachable endpoint are separate checks. An address preview alone does not confirm public access; private Dev Tunnels also require visitor authentication.
+
+### Connect an MCP client
+
+MCP is off by default. When enabled, it listens on the local loopback interface, accesses credentials on demand, and resumes when the app relaunches.
+
+1. Verify an SSH or database connection, then allow access in the **Agent** column under **Tunnels**.
+2. Enable the local server under **MCP → Service** and select the categories you need under **Tool permissions**. Review the connection's policy under **Security Policies**.
+3. In **Agent setup**, copy the JSON configuration into your MCP client. Open **Calling Guide** for tool usage examples.
+
+![MCP service settings and Agent setup with demo data](screenshots/screenshot-v2-gateway-mcp-light.png)
+
+See the [MCP setup guide](https://www.lorisdev.cc/mcp/) for SSH and database examples.
 
 ### First Launch on macOS
 
@@ -188,7 +201,7 @@ Supported `auth_type` values are `ssh_agent`, `ssh_key` (with `key_path`), and `
 - **Cloud backup** uploads the effective `config.toml` as a whole, including comments, passwords, key paths, and license fields. Uploads use HTTPS and the server encrypts stored backups; this is not client-side end-to-end encryption. Automatic backup is off by default, and restoring a version requires confirmation.
 - **Outside both**: private key files, Dev Tunnel login credentials, `~/.cloudflared` credentials, FRP server settings/tokens, logs, and the `config.root` pointer are not bundled. Cloud connection settings use `sync.dev.json` or `sync.prod.json`; the cloud token stays in macOS Keychain or Windows Credential Manager.
 
-Restoring on another computer requires checking paths, local ports, provider sign-in, credentials, and FRP server bindings. See [cloud backup details](docs/cloud-sync.md).
+Restoring on another computer requires checking paths, local ports, provider sign-in, credentials, and FRP server bindings. See [cloud backup details](https://www.lorisdev.cc/articles/cloud-backup-restore).
 
 ## Build from Source
 
@@ -223,11 +236,8 @@ wails build
 
 ## Documentation
 
-- [Development notes](docs/DEV_NOTES.md)
-- [Backend API](docs/BACKEND_API.md)
-- [Tunnel failure diagnosis](docs/TUNNEL_FAILURE_DIAGNOSIS.md)
-- [Cloud backup deployment and behavior](docs/cloud-sync.md)
-- [Release guide](docs/RELEASE_GUIDE.md)
+- [Loris Tunnel guides](https://www.lorisdev.cc/articles/)
+- [Tunnel monitoring and troubleshooting](https://www.lorisdev.cc/articles/tunnel-monitoring-troubleshooting)
 
 ## Community
 

@@ -201,7 +201,18 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 		}()
 		for {
 			target := latencyTarget(source.PublicURL())
-			private := t.ProviderName() == model.ProviderDevTunnel && t.DevTunnel != nil && t.DevTunnel.Access != "public"
+			accessState := ""
+			if t.ProviderName() == model.ProviderDevTunnel {
+				accessState = "access_unknown"
+				if t.DevTunnel != nil {
+					switch t.DevTunnel.Access {
+					case "public":
+						accessState = ""
+					case "private":
+						accessState = "auth_required"
+					}
+				}
+			}
 			b.mu.Lock()
 			if b.runs[t.ID] != run || b.publicLatency[t.ID] != sample {
 				b.mu.Unlock()
@@ -217,11 +228,11 @@ func (b *TunnelBiz) startPublicLatency(t model.Tunnel, run tunnelRuntime) {
 					requestCancel()
 				}
 			}
-			if private {
-				sample.state = "auth_required"
+			if accessState != "" {
+				sample.state = accessState
 				sample.ms = 0
 			}
-			if !private && target != "" && pending == nil && !time.Now().Before(next) {
+			if accessState == "" && target != "" && pending == nil && !time.Now().Before(next) {
 				requestCtx, stop := context.WithCancel(ctx)
 				requestCancel = stop
 				requestedGeneration = generation

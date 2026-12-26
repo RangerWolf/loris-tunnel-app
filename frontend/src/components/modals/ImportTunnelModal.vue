@@ -1,4 +1,6 @@
 <script setup>
+import BootstrapSelect from '../common/BootstrapSelect.vue'
+import SSHKeyPathField from '../common/SSHKeyPathField.vue'
 import { ref, computed, reactive, watch } from 'vue'
 import FRPCImportPanel from './FRPCImportPanel.vue'
 
@@ -171,11 +173,6 @@ function syncImportJumperFromParsed(config) {
     selectedExistingJumperId.value = ''
   }
   importJumperMode.value = 'new'
-}
-
-function onImportKeyFileChange(event) {
-  const file = event.target?.files && event.target.files[0]
-  if (file) importJumperForm.keyPath = file.name
 }
 
 function ensureExistingJumperSelection() {
@@ -700,11 +697,7 @@ watch(
       <div class="dialog-body">
         <div class="mb-2">
           <label class="form-label">{{ $t('app.modals.importTunnel.source') }}</label>
-          <select v-model="selectedSource" class="form-select" :disabled="frpcBusy">
-            <option v-for="option in sourceOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
+          <BootstrapSelect v-model="selectedSource" :disabled="frpcBusy" :options="sourceOptions" />
         </div>
 
         <FRPCImportPanel v-show="selectedSource === 'frpc'" ref="frpcPanel" :existing-tunnels="existingTunnels" @busy="frpcBusy = $event" @imported="emit('frpc-imported')" @complete="handleClose" />
@@ -743,18 +736,11 @@ watch(
           <div class="row g-2 mt-0 import-jumper-grid">
             <div class="col-md-6">
               <label class="form-label">{{ $t('app.modals.importTunnel.jumperAction') }}</label>
-              <select v-model="importJumperMode" class="form-select">
-                <option :value="'existing'" :disabled="!canUseExistingJumper">{{ $t('app.modals.importTunnel.useExistingJumper') }}</option>
-                <option :value="'new'">{{ $t('app.modals.importTunnel.createNewJumper') }}</option>
-              </select>
+              <BootstrapSelect v-model="importJumperMode" :options="[{value:'existing',label:$t('app.modals.importTunnel.useExistingJumper'),disabled:!canUseExistingJumper},{value:'new',label:$t('app.modals.importTunnel.createNewJumper')}]" />
             </div>
             <div v-if="importJumperMode === 'existing'" class="col-md-6">
               <label class="form-label">{{ $t('app.modals.importTunnel.existingJumper') }}</label>
-              <select v-model.number="selectedExistingJumperId" class="form-select">
-                <option v-for="jumper in jumpers" :key="`import-existing-jumper-${jumper.id}`" :value="jumper.id">
-                  {{ jumper.name }} ({{ jumper.user }}@{{ jumper.host }}:{{ jumper.port }})
-                </option>
-              </select>
+              <BootstrapSelect v-model="selectedExistingJumperId" :options="jumpers.map(j=>({value:j.id,label:j.name,description:j.user+'@'+j.host+':'+j.port}))" />
               <div v-if="matchedExistingJumper" class="field-note mt-1">
                 {{ $t('app.modals.importTunnel.defaultMatchedJumper') }}
               </div>
@@ -782,11 +768,7 @@ watch(
             </div>
             <div class="col-md-6">
               <label class="form-label">{{ $t('app.modals.jumper.authMethod') }}</label>
-              <select v-model="importJumperForm.authType" class="form-select">
-                <option v-for="option in authOptions" :key="`import-jumper-auth-${option.value}`" :value="option.value">
-                  {{ option.label }}
-                </option>
-              </select>
+              <BootstrapSelect v-model="importJumperForm.authType" :options="authOptions" />
               <div v-if="importJumperForm.authType === 'ssh_agent'" class="field-note mt-1">
                 {{ $t('app.modals.jumper.sshAgentNote') }}
               </div>
@@ -807,24 +789,16 @@ watch(
             </div>
             <template v-if="importJumperNeedsKeyFile">
               <div class="col-md-7">
-                <label class="form-label">{{ $t('app.modals.jumper.sshKeyFile') }}</label>
-                <div class="input-group">
-                  <input
-                    v-model="importJumperForm.keyPath"
-                    class="form-control"
-                    type="text"
-                    autocapitalize="none"
-                    autocorrect="off"
-                    spellcheck="false"
-                    :maxlength="jumperLimits.keyPath"
-                    :placeholder="$t('app.modals.jumper.keyPathPlaceholder')"
-                    :required="importJumperNeedsKeyFile"
-                  />
-                  <label class="btn btn-outline-secondary mb-0">
-                    {{ $t('app.modals.jumper.browse') }}
-                    <input class="d-none" type="file" @change="onImportKeyFileChange" />
-                  </label>
-                </div>
+                <label class="form-label" for="import-jumper-key-path">{{ $t('app.modals.jumper.sshKeyFile') }}</label>
+                <SSHKeyPathField
+                  id="import-jumper-key-path"
+                  :model-value="importJumperForm.keyPath"
+                  :browse-label="$t('app.modals.jumper.browse')"
+                  :maxlength="jumperLimits.keyPath"
+                  :placeholder="$t('app.modals.jumper.keyPathPlaceholder')"
+                  :required="importJumperNeedsKeyFile"
+                  @update:model-value="importJumperForm.keyPath = $event"
+                />
                 <div class="field-note">{{ $t('app.modals.jumper.keyFileNote') }}</div>
               </div>
               <div class="col-md-5">
@@ -1020,7 +994,7 @@ watch(
   resize: vertical;
 }
 
-.import-tunnel-dialog :deep(.btn) {
+.import-tunnel-dialog .dialog-body :deep(.btn) {
   font-size: 0.8rem;
   padding: 0.375rem 0.75rem;
   min-height: 32px;
@@ -1116,10 +1090,6 @@ watch(
 
 .import-row-error td {
   background: rgba(239, 200, 141, 0.16);
-}
-
-.import-dialog-footer {
-  padding: 0.72rem 0.92rem;
 }
 
 </style>

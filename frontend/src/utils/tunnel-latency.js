@@ -5,7 +5,7 @@ export function latencyLabel(tunnel, t, format) {
   }
   if (tunnel.latencyState === 'ok' && tunnel.latencyMs > 0) return format(tunnel.latencyMs)
   if (tunnel.latencyState === 'timeout' || tunnel.latencyState === 'failed') return '—'
-  const states = { auth_required: 'authRequired', restricted: 'restricted' }
+  const states = { auth_required: 'authRequired', access_unknown: 'accessUnknown', restricted: 'restricted' }
   return t(`app.tunnels.latency.${states[tunnel.latencyState] || 'measuring'}`)
 }
 

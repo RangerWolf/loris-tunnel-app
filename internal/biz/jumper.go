@@ -96,8 +96,16 @@ func (b *JumperBiz) Update(id int, payload model.JumperPayload) (model.Jumper, e
 			return ErrJumperNotFound
 		}
 
+		existing := cfg.Jumpers[idx]
+		credentialsUnchanged := payload.AuthType == existing.AuthType &&
+			((existing.AuthType == "password" && payload.Password == existing.Password) ||
+				(existing.AuthType == "ssh_key" && payload.KeyPath == existing.KeyPath) ||
+				(existing.AuthType == "ssh_agent" && payload.AgentSocketPath == existing.AgentSocketPath))
+		needsCredentials := existing.NeedsCredentials && credentialsUnchanged
+
 		updated = model.Jumper{
-			SyncID:                 cfg.Jumpers[idx].SyncID,
+			NeedsCredentials:       needsCredentials,
+			SyncID:                 existing.SyncID,
 			ID:                     id,
 			Name:                   payload.Name,
 			Host:                   payload.Host,

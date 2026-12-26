@@ -58,6 +58,7 @@ Loris Tunnel 将 SSH 端口转发和本地服务发布集中到一个图形工�
 - **隧道管理** — 创建、编辑、复制、分组，以及独立启动和停止隧道。
 - **连接恢复** — 自动重连、可选的隧道自动启动；应用开机启动单独配置。
 - **SSH 工具** — 本地、远程和 SOCKS5 转发，多跳跳板机，SSH 命令和 SSH 配置导入，连接测试及 SSH 线路延迟对比。
+- **本机 MCP（Beta）** — 让兼容的 Agent 按安全策略访问已授权的 SSH 服务器、私有数据库和指定的隧道管理工具。
 - **运行监控** — 连接状态、延迟、流量监控和活动日志；具体指标取决于 Provider。
 - **云备份与恢复** — 有效 Pro 授权可备份配置文件并恢复云端版本；自动备份默认关闭。
 - **桌面偏好** — 浅色和深色主题，英文、简体中文、繁体中文（台湾和香港）及俄文界面。
@@ -73,8 +74,8 @@ Loris Tunnel 将 SSH 端口转发和本地服务发布集中到一个图形工�
 
 ### 下载安装
 
-- **Windows**：通过 [Microsoft Store](https://apps.microsoft.com/detail/9nsmf69f8kdt?hl=en-US&gl=US) 安装，或从 [Releases](../../releases) 下载 `.exe` 安装包。
-- **macOS**：从 [Releases](../../releases) 下载 `.dmg` 安装包。
+- **Windows**：通过 [Microsoft Store](https://apps.microsoft.com/detail/9nsmf69f8kdt?hl=en-US&gl=US) 安装，或从 [GitHub Releases](https://github.com/RangerWolf/loris-tunnel-app/releases) 下载 `.exe` 安装包。
+- **macOS**：从 [GitHub Releases](https://github.com/RangerWolf/loris-tunnel-app/releases) 下载 `.dmg` 安装包。
 
 ### 创建第一条隧道
 
@@ -84,6 +85,18 @@ Loris Tunnel 将 SSH 端口转发和本地服务发布集中到一个图形工�
 4. 启动隧道并查看状态和日志。发布服务时，确认返回的访问地址，并从预期客户端测试。
 
 本地服务可达、隧道运行和公网地址可访问是不同的检查结果。地址预览本身不能证明公网可访问；Private Dev Tunnel 还需要访问者身份认证。
+
+### 接入 MCP 客户端
+
+MCP 默认关闭。启用后仅监听本机回环接口，按需访问凭据，并在下次启动应用时自动恢复服务。
+
+1. 验证 SSH 或数据库连接，在「隧道」列表的 Agent 列允许访问。
+2. 在「MCP → 服务配置」启用本机服务，在「工具权限」选择所需类别，并在「安全策略」检查该连接的访问规则。
+3. 在「Agent 接入」中复制 JSON 配置到 MCP 客户端。工具调用示例见「调用指南」。
+
+![使用演示数据的 MCP 服务配置与 Agent 接入界面](screenshots/screenshot-v2-cn-gateway-mcp-light.png)
+
+SSH 和数据库接入示例见[官网 MCP 指南](https://www.lorisdev.cc/zh/mcp/)。
 
 ### macOS 首次打开
 
@@ -188,7 +201,7 @@ auto_start = false
 - **云备份**：上传实际使用的完整 `config.toml`，包含注释、密码、私钥路径和授权字段。通过 HTTPS 上传，服务端加密保存；不属于客户端端到端加密。自动备份默认关闭，恢复版本需要确认。
 - **两者均不打包**：私钥文件、Dev Tunnel 登录凭据、`~/.cloudflared` 凭据、FRP 服务器设置与 Token、日志及 `config.root` 指针。云连接设置使用 `sync.dev.json` 或 `sync.prod.json`；云 Token 保存在 macOS Keychain 或 Windows Credential Manager。
 
-在其他电脑恢复后，需检查路径、本地端口、Provider 登录、凭据和 FRP 服务器绑定。详细行为见[云备份说明](docs/cloud-sync.md)。
+在其他电脑恢复后，需检查路径、本地端口、Provider 登录、凭据和 FRP 服务器绑定。详细行为见[云备份说明](https://www.lorisdev.cc/zh/articles/cloud-backup-restore)。
 
 ## 从源码构建
 
@@ -223,11 +236,8 @@ wails build
 
 ## 相关文档
 
-- [开发说明](docs/DEV_NOTES.md)
-- [后端 API](docs/BACKEND_API.md)
-- [隧道故障诊断](docs/TUNNEL_FAILURE_DIAGNOSIS.md)
-- [云备份部署与行为](docs/cloud-sync.md)
-- [发布指南](docs/RELEASE_GUIDE.md)
+- [Loris Tunnel 使用教程](https://www.lorisdev.cc/zh/articles/)
+- [隧道监控与故障排查](https://www.lorisdev.cc/zh/articles/tunnel-monitoring-troubleshooting)
 
 ## 社区交流
 

@@ -158,6 +158,7 @@ type Service struct {
 	backoff                 time.Duration
 	pendingToken            string
 	suspended               bool
+	vaultDenied             bool
 }
 
 func New(path, deviceID, deviceName string, vault Vault, hooks Hooks) (*Service, error) {
@@ -552,7 +553,18 @@ func (s *Service) fail(e error) (Status, error) {
 	s.retryAt = time.Now().Add(delay)
 	return st, e
 }
-func (s *Service) Sync() (Status, error) { s.op.Lock(); defer s.op.Unlock(); return s.syncLocked() }
+func (s *Service) Sync() (Status, error) {
+	s.op.Lock()
+	defer s.op.Unlock()
+	s.mu.Lock()
+	s.vaultDenied = false
+	s.mu.Unlock()
+	s.retryAt = time.Time{}
+	if r, ok := s.vault.(interface{ ResetDenial() }); ok {
+		r.ResetDenial()
+	}
+	return s.syncLocked()
+}
 func (s *Service) syncLocked() (Status, error) {
 	if err := s.requireEnabledLocked(); err != nil {
 		return s.Status(), err
@@ -569,8 +581,16 @@ func (s *Service) syncLocked() (Status, error) {
 	s.publish(st)
 	token, e := s.vault.Get(s.account)
 	if e != nil {
+		if IsVaultDenied(e) {
+			s.mu.Lock()
+			s.vaultDenied = true
+			s.mu.Unlock()
+		}
 		return s.fail(e)
 	}
+	s.mu.Lock()
+	s.vaultDenied = false
+	s.mu.Unlock()
 	remote, e := s.request(s.options.ServerURL, token, "GET", "status", nil)
 	if e != nil {
 		return s.fail(e)
@@ -724,8 +744,16 @@ func (s *Service) Resolve(choice string, revision int64, fingerprint string) (St
 	}
 	token, e := s.vault.Get(s.account)
 	if e != nil {
+		if IsVaultDenied(e) {
+			s.mu.Lock()
+			s.vaultDenied = true
+			s.mu.Unlock()
+		}
 		return s.fail(e)
 	}
+	s.mu.Lock()
+	s.vaultDenied = false
+	s.mu.Unlock()
 	remote, e := s.request(s.options.ServerURL, token, "GET", "config", nil)
 	if e != nil {
 		return s.fail(e)
@@ -784,7 +812,7 @@ func (s *Service) signalWake() {
 }
 func (s *Service) Focus() {
 	s.mu.Lock()
-	allowed := s.status.Enabled && s.status.Connected && s.status.Automatic && time.Since(s.lastFocus) >= 30*time.Second
+	allowed := s.status.Enabled && s.status.Connected && s.status.Automatic && !s.vaultDenied && time.Since(s.lastFocus) >= 30*time.Second
 	if allowed {
 		s.lastFocus = time.Now()
 	}
@@ -873,8 +901,11 @@ func (s *Service) run() {
 	syncAuto := func() {
 		s.op.Lock()
 		defer s.op.Unlock()
+		s.mu.Lock()
+		denied := s.vaultDenied
+		s.mu.Unlock()
 		st := s.Status()
-		if !s.Stopped() && st.Enabled && st.Connected && st.Automatic && !s.suspended {
+		if !s.Stopped() && st.Enabled && st.Connected && st.Automatic && !s.suspended && !denied {
 			_, _ = s.syncLocked()
 		}
 	}

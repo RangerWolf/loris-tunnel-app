@@ -92,22 +92,22 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="provider-row-actions">
+  <div :class="primary?.buttonClass ? 'btn-group btn-group-sm action-btn-group tunnel-action-menu provider-split-actions' : 'provider-row-actions'" role="group" :aria-label="menuLabel">
     <IconActionButton
       v-if="primary"
-      button-class="provider-icon-btn"
+      :button-class="primary.buttonClass || 'provider-icon-btn'"
       :title="primary.label"
       :aria-label="primary.label"
       :icon-class="primary.icon"
       :disabled="!!primary.disabled"
       @click="emit('primary')"
     />
-    <div class="dropdown provider-row-menu">
+    <div :class="primary?.buttonClass ? 'dropdown btn-group btn-group-sm provider-row-menu' : 'dropdown provider-row-menu'">
       <button
         ref="toggleRef"
         type="button"
-        class="provider-more-btn dropdown-toggle"
-        :class="{ 'is-text': trigger === 'text' }"
+        class="dropdown-toggle"
+        :class="primary?.buttonClass ? ['btn', 'btn-sm', 'icon-btn', 'action-menu-toggle', primary.buttonClass] : ['provider-more-btn', { 'is-text': trigger === 'text' }]"
         data-bs-toggle="dropdown"
         aria-haspopup="menu"
         aria-expanded="false"
@@ -124,11 +124,12 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="dropdown-item"
-              :class="{ 'text-danger': item.danger }"
+              :class="{ 'text-danger': item.danger, 'd-flex align-items-center gap-2': !!item.icon }"
               :disabled="!!item.disabled"
+              :title="item.title || undefined"
               @click="onSelect(item)"
             >
-              {{ item.label }}
+              <i v-if="item.icon" class="bi" :class="[item.icon, { 'opacity-75': !item.danger }]" aria-hidden="true" />{{ item.label }}
             </button>
           </li>
         </template>

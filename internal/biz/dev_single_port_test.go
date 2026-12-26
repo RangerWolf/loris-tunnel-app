@@ -1,6 +1,7 @@
 package biz
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -90,7 +91,7 @@ func TestSinglePortReconcilesStaleBindingAndStarts(t *testing.T) {
 				t.Fatalf("ports: %+v", got)
 			}
 			saved, _ := b.tunnelByID(record.ID)
-			if saved.DevTunnel.TunnelPort != 7676 {
+			if saved.DevTunnel.TunnelPort != 7676 || saved.DevTunnel.Access != "public" {
 				t.Fatal(saved.DevTunnel)
 			}
 			args, _ := os.ReadFile(log)
@@ -301,4 +302,150 @@ func TestSinglePortBridgeAllocationAvoidsOccupiedLocalPort(t *testing.T) {
 	if err != nil || direct != local {
 		t.Fatal("direct service port changed")
 	}
+}
+
+func TestPrepareExistingDevTunnelPreservesLastPublicURL(t *testing.T) {
+	const existingURL = "https://abc-7676.usw3.devtunnels.ms"
+	b, record, _, _ := singlePortBiz(t, []devtunnel.Port{{Number: 7676, Protocol: "auto"}}, "")
+	setDevBinding(t, b, record.ID, "devspace", "abc.usw3", 7676, 7676)
+	_, err := b.storage.Update(func(c *conf.Config) error {
+		c.Tunnels[0].DevTunnel.LastPublicURL = existingURL
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.mu.Lock()
+	task := record
+	b.starting[record.ID] = &task
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.starting, record.ID)
+		b.mu.Unlock()
+	}()
+
+	cfg := &model.DevTunnelConfig{TunnelID: "abc.usw3", LocalHost: "127.0.0.1", LocalPort: 7676, TunnelPort: 7676, LastPublicURL: existingURL}
+	portsReady, err := b.prepareExistingDevTunnel(context.Background(), record.ID, cfg, "abc.usw3", 7676, "auto")
+	if err != nil || !portsReady {
+		t.Fatalf("prepareExistingDevTunnel: ready=%t err=%v", portsReady, err)
+	}
+	if cfg.LastPublicURL != existingURL {
+		t.Fatalf("cfg.LastPublicURL cleared: %q", cfg.LastPublicURL)
+	}
+	listed, err := b.List()
+	if err != nil || len(listed) != 1 || listed[0].PublicURL != existingURL {
+		t.Fatalf("listed PublicURL lost during startup: %+v, err=%v", listed, err)
+	}
+
+	// Changing the published port must clear stale cached URL.
+	b2, record2, _, _ := singlePortBiz(t, []devtunnel.Port{{Number: 8080, Protocol: "auto"}}, "")
+	setDevBinding(t, b2, record2.ID, "devspace", "abc.usw3", 7676, 8080)
+	_, err = b2.storage.Update(func(c *conf.Config) error {
+		c.Tunnels[0].DevTunnel.LastPublicURL = "https://abc-8080.usw3.devtunnels.ms"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2.mu.Lock()
+	task2 := record2
+	b2.starting[record2.ID] = &task2
+	b2.mu.Unlock()
+	defer func() {
+		b2.mu.Lock()
+		delete(b2.starting, record2.ID)
+		b2.mu.Unlock()
+	}()
+
+	cfg2 := &model.DevTunnelConfig{TunnelID: "abc.usw3", LocalHost: "127.0.0.1", LocalPort: 7676, TunnelPort: 8080, LastPublicURL: "https://abc-8080.usw3.devtunnels.ms"}
+	portsReady2, err := b2.prepareExistingDevTunnel(context.Background(), record2.ID, cfg2, "abc.usw3", 7676, "auto")
+	if err != nil || portsReady2 {
+		t.Fatalf("prepareExistingDevTunnel port change: ready=%t err=%v", portsReady2, err)
+	}
+	if cfg2.LastPublicURL != "" {
+		t.Fatalf("stale LastPublicURL should be cleared when port changes: %q", cfg2.LastPublicURL)
+	}
+}
+
+func TestOptimisticDevTunnelStartSkipsShowAndFallsBackOnDrift(t *testing.T) {
+	t.Run("fast path skips show and caches preflight", func(t *testing.T) {
+		const cachedURL = "https://abc-7676.usw3.devtunnels.ms"
+		b, record, _, logPath := singlePortBiz(t, []devtunnel.Port{{Number: 7676, Protocol: "auto"}}, "")
+		defer b.Shutdown()
+		hostCalls := 0
+		b.newDevServiceHost = func(_ string, targets []devtunnel.ServiceTarget) devServiceHost {
+			hostCalls++
+			return &fakeDevServiceHost{targets: targets, done: make(chan struct{}), events: make(chan forward.RuntimeEvent, 16)}
+		}
+		setDevBinding(t, b, record.ID, "devspace", "abc.usw3", 7676, 7676)
+		_, err := b.storage.Update(func(c *conf.Config) error {
+			c.Tunnels[0].DevTunnel.LastPublicURL = cachedURL
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Toggle(record.ID, func() int { return 0 }); err != nil {
+			t.Fatal(err)
+		}
+		waitDevTunnelStatus(t, b, record.ID, "running")
+		if _, err := b.Toggle(record.ID, func() int { return 0 }); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Toggle(record.ID, func() int { return 0 }); err != nil {
+			t.Fatal(err)
+		}
+		waitDevTunnelStatus(t, b, record.ID, "running")
+		args, _ := os.ReadFile(logPath)
+		for _, line := range strings.Split(string(args), "\n") {
+			if strings.HasPrefix(line, "show ") {
+				t.Fatalf("optimistic start should skip devtunnel show, got:\n%s", string(args))
+			}
+		}
+		if got := strings.Count(string(args), "user show -j"); got != 1 {
+			t.Fatalf("expected preflight cache to run user show once across restarts, got %d:\n%s", got, string(args))
+		}
+		if hostCalls != 2 {
+			t.Fatalf("expected 2 direct host starts, got %d", hostCalls)
+		}
+	})
+
+	t.Run("drift falls back to reconcile and succeeds", func(t *testing.T) {
+		const cachedURL = "https://abc-7676.usw3.devtunnels.ms"
+		b, record, statePath, logPath := singlePortBiz(t, []devtunnel.Port{{Number: 8080, Protocol: "auto"}}, "")
+		defer b.Shutdown()
+		hostCalls := 0
+		b.newDevServiceHost = func(_ string, _ []devtunnel.ServiceTarget) devServiceHost {
+			hostCalls++
+			var published []devtunnel.ServiceTarget
+			for _, p := range remotePorts(t, statePath) {
+				published = append(published, devtunnel.ServiceTarget{Host: "127.0.0.1", Port: p.Number, LocalPort: p.Number})
+			}
+			return &fakeDevServiceHost{targets: published, done: make(chan struct{}), events: make(chan forward.RuntimeEvent, 16)}
+		}
+		setDevBinding(t, b, record.ID, "devspace", "abc.usw3", 7676, 7676)
+		_, err := b.storage.Update(func(c *conf.Config) error {
+			c.Tunnels[0].DevTunnel.LastPublicURL = cachedURL
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Toggle(record.ID, func() int { return 0 }); err != nil {
+			t.Fatal(err)
+		}
+		waitDevTunnelStatus(t, b, record.ID, "running")
+		args, _ := os.ReadFile(logPath)
+		if !strings.Contains(string(args), "show abc.usw3 -j") || !strings.Contains(string(args), "port delete abc.usw3 -p 8080") {
+			t.Fatalf("expected fallback reconciliation after drift, got:\n%s", string(args))
+		}
+		if hostCalls != 2 {
+			t.Fatalf("expected 2 host attempts (optimistic + reconciled), got %d", hostCalls)
+		}
+		ports := remotePorts(t, statePath)
+		if len(ports) != 1 || ports[0].Number != 7676 {
+			t.Fatalf("remote ports not reconciled: %+v", ports)
+		}
+	})
 }

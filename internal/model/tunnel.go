@@ -160,6 +160,7 @@ type JumperPayload struct {
 
 // TunnelPayload is used by create/update APIs.
 type TunnelPayload struct {
+	EditingTunnelID  int                     `json:"editingTunnelId,omitempty"`
 	FRP              *FRPTunnelConfig        `json:"frp,omitempty"`
 	Name             string                  `json:"name"`
 	Provider         string                  `json:"provider"`
@@ -177,6 +178,16 @@ type TunnelPayload struct {
 	DevTunnelIDMode  string                  `json:"devTunnelIdMode,omitempty"`
 	Cloudflare       *CloudflareTunnelConfig `json:"cloudflare,omitempty"`
 	CloudflareIDMode string                  `json:"cloudflareIdMode,omitempty"`
+}
+
+// UpdateTunnelResult describes the outcome of a desktop tunnel update,
+// including metadata-only live edits, automatic restarts, and rollback status.
+type UpdateTunnelResult struct {
+	Tunnel     Tunnel `json:"tunnel"`
+	Action     string `json:"action"` // updated_stopped | metadata_only | restarted | rolled_back | rollback_failed
+	Restarted  bool   `json:"restarted"`
+	RolledBack bool   `json:"rolledBack"`
+	Error      string `json:"error,omitempty"`
 }
 
 // TunnelConnectionTestResult is returned by TestTunnelConnection API.

@@ -1,4 +1,6 @@
 <script setup>
+import BootstrapSelect from '../common/BootstrapSelect.vue'
+import SSHKeyPathField from '../common/SSHKeyPathField.vue'
 import { onMounted, onUpdated, onBeforeUnmount, ref } from 'vue'
 import { Tooltip } from 'bootstrap'
 import AIDebugResultCard from '../common/AIDebugResultCard.vue'
@@ -62,7 +64,7 @@ defineProps({
   }
 })
 
-defineEmits(['close', 'submit', 'toggle-basic', 'toggle-advanced', 'key-file-change', 'test-connection', 'ai-debug', 'report-ai-content'])
+defineEmits(['close', 'submit', 'toggle-basic', 'toggle-advanced', 'test-connection', 'ai-debug', 'report-ai-content'])
 
 const keepAliveHintRef = ref(null)
 const bypassHintRef = ref(null)
@@ -135,6 +137,7 @@ onBeforeUnmount(() => {
         <h3 class="dialog-title">{{ editingJumperId ? $t('app.modals.jumper.editTitle') : $t('app.modals.jumper.newTitle') }}</h3>
       </div>
       <form
+        id="jumper-editor-form"
         class="dialog-body"
         autocapitalize="none"
         autocorrect="off"
@@ -197,11 +200,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="col-md-6">
                   <label class="form-label">{{ $t('app.modals.jumper.authMethod') }}</label>
-                  <select v-model="jumperForm.authType" class="form-select">
-                    <option v-for="option in authOptions" :key="option.value" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
+                  <BootstrapSelect v-model="jumperForm.authType" :options="authOptions"/>
                   <div v-if="jumperForm.authType === 'ssh_agent'" class="field-note mt-1">
                     {{ $t('app.modals.jumper.sshAgentNote') }}
                   </div>
@@ -223,24 +222,16 @@ onBeforeUnmount(() => {
 
                 <template v-if="jumperNeedsKeyFile">
                   <div class="col-md-7">
-                    <label class="form-label">{{ $t('app.modals.jumper.sshKeyFile') }}</label>
-                    <div class="input-group">
-                      <input
-                        v-model="jumperForm.keyPath"
-                        class="form-control"
-                        type="text"
-                        autocapitalize="none"
-                        autocorrect="off"
-                        spellcheck="false"
-                        :maxlength="jumperLimits.keyPath"
-                        :placeholder="$t('app.modals.jumper.keyPathPlaceholder')"
-                        :required="jumperNeedsKeyFile"
-                      />
-                      <label class="btn btn-outline-secondary mb-0">
-                        {{ $t('app.modals.jumper.browse') }}
-                        <input class="d-none" type="file" @change="$emit('key-file-change', $event)" />
-                      </label>
-                    </div>
+                    <label class="form-label" for="jumper-key-path">{{ $t('app.modals.jumper.sshKeyFile') }}</label>
+                    <SSHKeyPathField
+                      id="jumper-key-path"
+                      :model-value="jumperForm.keyPath"
+                      :browse-label="$t('app.modals.jumper.browse')"
+                      :maxlength="jumperLimits.keyPath"
+                      :placeholder="$t('app.modals.jumper.keyPathPlaceholder')"
+                      :required="jumperNeedsKeyFile"
+                      @update:model-value="jumperForm.keyPath = $event"
+                    />
                     <div class="field-note">{{ $t('app.modals.jumper.keyFileNote') }}</div>
                   </div>
                   <div class="col-md-5">
@@ -360,36 +351,6 @@ onBeforeUnmount(() => {
 
         <p v-if="jumperValidationError" class="form-error mb-0 mt-3">{{ jumperValidationError }}</p>
 
-        <div class="dialog-actions mt-4">
-          <div class="dialog-left-actions">
-            <button
-              type="button"
-              class="btn btn-outline-primary"
-              :disabled="jumperTest.status === 'testing'"
-              @click="$emit('test-connection')"
-            >
-              {{ jumperTest.status === 'testing' ? $t('app.modals.jumper.testing') : $t('app.modals.jumper.testConnection') }}
-            </button>
-            <span
-              v-if="!aiDebugEnabled && jumperTest.message"
-              class="test-result"
-              :class="{ success: jumperTest.status === 'success', error: jumperTest.status === 'error' }"
-            >
-              {{ jumperTest.message }}
-            </span>
-            <span
-              v-else-if="aiDebugEnabled && jumperTest.message && jumperTest.status !== 'error'"
-              class="test-result"
-              :class="{ success: jumperTest.status === 'success' }"
-            >
-              {{ jumperTest.message }}
-            </span>
-          </div>
-          <div class="dialog-right-actions">
-            <button type="button" class="btn btn-outline-secondary" @click="$emit('close')">{{ $t('app.common.cancel') }}</button>
-            <button type="submit" class="btn btn-primary">{{ $t('app.common.save') }}</button>
-          </div>
-        </div>
         <div v-if="aiDebugEnabled && jumperTest.message && jumperTest.status === 'error'" class="ai-debug-inline-panel mt-3">
           <div class="ai-debug-inline-head">
             <div>
@@ -418,6 +379,32 @@ onBeforeUnmount(() => {
           />
         </div>
       </form>
+      <div class="tunnel-dialog-footer">
+        <div class="dialog-left-actions">
+          <button
+            type="button"
+            class="btn btn-outline-primary"
+            :disabled="jumperTest.status === 'testing'"
+            @click="$emit('test-connection')"
+          >
+            {{ jumperTest.status === 'testing' ? $t('app.modals.jumper.testing') : $t('app.modals.jumper.testConnection') }}
+          </button>
+        </div>
+        <div
+          v-if="jumperTest.message && (!aiDebugEnabled || jumperTest.status !== 'error')"
+          class="test-result tunnel-footer-result"
+          :class="{ success: jumperTest.status === 'success', error: jumperTest.status === 'error' }"
+          :title="jumperTest.message"
+          role="status"
+          aria-live="polite"
+        >
+          {{ jumperTest.message }}
+        </div>
+        <div class="dialog-right-actions">
+          <button type="button" class="btn btn-outline-secondary" @click="$emit('close')">{{ $t('app.common.cancel') }}</button>
+          <button type="submit" class="btn btn-primary" form="jumper-editor-form">{{ $t('app.common.save') }}</button>
+        </div>
+      </div>
     </div>
   </div>
 </template>

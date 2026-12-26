@@ -104,7 +104,7 @@ defineEmits(['close', 'retry-debug', 'test-again', 'report-content'])
 .ai-debug-dialog-actions {
   justify-content: flex-end;
   margin-top: 0;
-  padding: 0.85rem 1rem;
+  padding: 12px 16px;
   border-top: 1px solid var(--lt-border);
 }
 </style>

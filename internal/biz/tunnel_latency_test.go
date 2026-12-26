@@ -219,6 +219,22 @@ func TestPrivateDevTunnelDoesNotProbe(t *testing.T) {
 	}
 }
 
+func TestUnknownDevTunnelAccessDoesNotProbe(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
+	defer server.Close()
+	b := NewTunnelBiz(nil)
+	run := &probeTestRuntime{url: server.URL, done: make(chan struct{})}
+	b.runs[1] = run
+	b.startPublicLatency(model.Tunnel{ID: 1, Provider: model.ProviderDevTunnel, DevTunnel: &model.DevTunnelConfig{Access: "unknown"}}, run)
+	awaitProbe(t, b, run, "access_unknown")
+	b.stopRuntime(1)
+	b.probeWG.Wait()
+	if requests.Load() != 0 {
+		t.Fatal("unknown access tunnel was probed")
+	}
+}
+
 func TestPreferredProbeURL(t *testing.T) {
 	if got := preferredProbeURL("http://host:8080, https://host:8080, https://host/"); got != "https://host/" {
 		t.Fatal(got)

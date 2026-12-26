@@ -14,6 +14,7 @@ function setup(provider, { failure, localHost = '127.0.0.1', name = 'test' } = {
   const run = runInNewContext(`${action}; testTunnelConnection`, {
     tunnelForm: { provider, jumperIds: [], appendNewJumper: false },
     tunnelTest: state, tunnelValidationError: { value: '' }, tunnelAiDebug: {},
+    tunnelFormEpoch: 0,
     resetInlineJumperValidation() {}, resetAIDebugState() {}, resetTunnelTest() {},
     normalizeJumperIdList: ids => ids, buildTunnelPayloadForTest: () => payload,
     isValidTargetHost, t: key => key, errorMessage: error => error.message,

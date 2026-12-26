@@ -33,11 +33,16 @@ func target(account string) *uint16 {
 	p, _ := windows.UTF16PtrFromString("LorisTunnel:CloudSync:" + account)
 	return p
 }
+func NewSystemVault(string) Vault { return SystemVault{} }
+
 func (SystemVault) Get(account string) (string, error) {
 	var p *credential
 	r, _, e := credRead.Call(uintptr(unsafe.Pointer(target(account))), 1, 0, uintptr(unsafe.Pointer(&p)))
 	if r == 0 {
-		return "", fmt.Errorf("Credential Manager read failed: %w", e)
+		if e == windows.ERROR_NOT_FOUND {
+			return "", fmt.Errorf("Credential Manager read failed: %w", ErrVaultNotFound)
+		}
+		return "", fmt.Errorf("Credential Manager read failed (%v): %w", e, ErrVaultUnavailable)
 	}
 	defer credFree.Call(uintptr(unsafe.Pointer(p)))
 	return string(unsafe.Slice(p.Blob, p.BlobSize)), nil

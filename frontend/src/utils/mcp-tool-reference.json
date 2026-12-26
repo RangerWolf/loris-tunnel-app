@@ -1,0 +1,219 @@
+{
+  "list_tunnels": {
+    "permission": "viewTunnels",
+    "write": false,
+    "params": [
+      { "name": "provider", "type": "string", "required": false },
+      { "name": "status", "type": "string", "required": false },
+      { "name": "pattern", "type": "string", "required": false },
+      { "name": "limit", "type": "integer", "required": false },
+      { "name": "offset", "type": "integer", "required": false }
+    ],
+    "returns": ["tunnels[].id", "tunnels[].name", "tunnels[].provider", "tunnels[].status", "total", "hasMore"],
+    "example": { "pattern": "<tunnel name or port>", "limit": 50, "offset": 0 }
+  },
+  "set_tunnel_running": {
+    "permission": "runTunnels",
+    "write": true,
+    "params": [
+      { "name": "tunnel_id", "type": "integer", "required": true },
+      { "name": "running", "type": "boolean", "required": true },
+      { "name": "confirmed", "type": "boolean", "required": true }
+    ],
+    "returns": ["tunnel_id", "status", "changed"],
+    "example": { "tunnel_id": 1, "running": true, "confirmed": false }
+  },
+  "save_tunnel": {
+    "permission": "editTunnels",
+    "write": true,
+    "params": [
+      { "name": "tunnel_id", "type": "integer", "required": false, "conditional": true },
+      { "name": "name", "type": "string", "required": false, "conditional": true },
+      { "name": "provider", "type": "string", "required": false, "conditional": true },
+      { "name": "mode", "type": "string", "required": false, "conditional": true },
+      { "name": "local_host", "type": "string", "required": false },
+      { "name": "local_port", "type": "integer", "required": false, "conditional": true },
+      { "name": "remote_host", "type": "string", "required": false, "conditional": true },
+      { "name": "remote_port", "type": "integer", "required": false, "conditional": true },
+      { "name": "jumper_ids", "type": "array", "required": false, "conditional": true },
+      { "name": "dev_tunnel_id", "type": "string", "required": false, "conditional": true },
+      { "name": "dev_tunnel_access", "type": "string", "required": false, "conditional": true },
+      { "name": "cloudflare_tunnel_id", "type": "string", "required": false, "conditional": true },
+      { "name": "hostname", "type": "string", "required": false, "conditional": true },
+      { "name": "frp_server_id", "type": "string", "required": false, "conditional": true },
+      { "name": "frp_proxy_name", "type": "string", "required": false, "conditional": true },
+      { "name": "confirmed", "type": "boolean", "required": true }
+    ],
+    "returns": ["tunnel_id", "created", "status"],
+    "example": { "name": "<tunnel-name>", "provider": "ssh", "mode": "local", "local_host": "127.0.0.1", "local_port": 13306, "remote_host": "<remote-host>", "remote_port": 3306, "jumper_ids": [1], "confirmed": false }
+  },
+  "list_providers": {
+    "permission": "viewProviders",
+    "write": false,
+    "params": [
+      { "name": "provider", "type": "string", "required": false }
+    ],
+    "returns": ["providers[].provider", "providers[].configured", "jumpers[].id", "jumpers[].name", "jumpers[].authType"],
+    "example": {}
+  },
+  "save_jumper": {
+    "permission": "manageJumpers",
+    "write": true,
+    "params": [
+      { "name": "jumper_id", "type": "integer", "required": false, "conditional": true },
+      { "name": "name", "type": "string", "required": false, "conditional": true },
+      { "name": "host", "type": "string", "required": false, "conditional": true },
+      { "name": "port", "type": "integer", "required": false },
+      { "name": "user", "type": "string", "required": false, "conditional": true },
+      { "name": "confirmed", "type": "boolean", "required": true }
+    ],
+    "returns": ["jumper_id", "created"],
+    "example": { "name": "<jumper-name>", "host": "<ssh-host>", "port": 22, "user": "<ssh-user>", "confirmed": false }
+  },
+  "list_resources": {
+    "permission": "ssh_or_database",
+    "write": false,
+    "params": [],
+    "returns": ["resources[].id", "resources[].name", "resources[].type", "resources[].policyId", "resources[].sshTargetMode"],
+    "example": {}
+  },
+  "get_resource": {
+    "permission": "ssh_or_database",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": true }
+    ],
+    "returns": ["id", "name", "type", "policyId", "sshTargetMode", "sshTargetScope", "sshTargetCidrs"],
+    "example": { "resource_id": "<resource-id>" }
+  },
+  "create_ssh_connection": {
+    "permission": "ssh",
+    "write": true,
+    "params": [
+      { "name": "name", "type": "string", "required": true },
+      { "name": "confirmed", "type": "boolean", "required": true },
+      { "name": "source_resource_id", "type": "string", "required": false, "conditional": true },
+      { "name": "enable_access", "type": "boolean", "required": false },
+      { "name": "target_host", "type": "string", "required": false, "conditional": true },
+      { "name": "target_port", "type": "integer", "required": false },
+      { "name": "username", "type": "string", "required": false, "conditional": true },
+      { "name": "jumper_names", "type": "array", "required": false, "conditional": true }
+    ],
+    "returns": ["id", "name", "enabled", "verified", "ready"],
+    "example": { "name": "<connection-name>", "source_resource_id": "<source-resource-id>", "enable_access": false, "confirmed": false }
+  },
+  "preflight_ssh": {
+    "permission": "ssh",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": false, "conditional": true },
+      { "name": "policy_id", "type": "string", "required": false, "conditional": true },
+      { "name": "target_host", "type": "string", "required": false, "conditional": true },
+      { "name": "command", "type": "string", "required": true }
+    ],
+    "returns": ["decision.allowed", "resource.ready", "target.allowed"],
+    "example": { "resource_id": "<resource-id>", "command": "uptime" }
+  },
+  "execute_ssh": {
+    "permission": "ssh",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": true },
+      { "name": "target_host", "type": "string", "required": false, "conditional": true },
+      { "name": "command", "type": "string", "required": true }
+    ],
+    "returns": ["exitCode", "stdout", "stderr", "truncated"],
+    "example": { "resource_id": "<resource-id>", "command": "uptime" }
+  },
+  "list_databases": {
+    "permission": "database",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": true },
+      { "name": "pattern", "type": "string", "required": false }
+    ],
+    "returns": ["columns", "rows", "truncated"],
+    "example": { "resource_id": "<resource-id>" }
+  },
+  "list_tables": {
+    "permission": "database",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": true },
+      { "name": "database", "type": "string", "required": false },
+      { "name": "pattern", "type": "string", "required": false },
+      { "name": "limit", "type": "integer", "required": false }
+    ],
+    "returns": ["columns", "rows", "truncated"],
+    "example": { "resource_id": "<resource-id>", "database": "<database-name>", "pattern": "<table-pattern>", "limit": 100 }
+  },
+  "describe_table": {
+    "permission": "database",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": true },
+      { "name": "table", "type": "string", "required": true },
+      { "name": "database", "type": "string", "required": false },
+      { "name": "include_ddl", "type": "boolean", "required": false }
+    ],
+    "returns": ["columns", "rows", "truncated"],
+    "example": { "resource_id": "<resource-id>", "database": "<database-name>", "table": "<table-name>" }
+  },
+  "execute_query": {
+    "permission": "database",
+    "write": false,
+    "params": [
+      { "name": "resource_id", "type": "string", "required": true },
+      { "name": "sql", "type": "string", "required": true },
+      { "name": "database", "type": "string", "required": false }
+    ],
+    "returns": ["columns", "rows", "truncated"],
+    "example": { "resource_id": "<resource-id>", "database": "<database-name>", "sql": "SELECT 1" }
+  },
+  "list_policies": {
+    "permission": "ssh_or_database",
+    "write": false,
+    "params": [],
+    "returns": ["policies[].policy.id", "policies[].policy.name", "policies[].boundCount", "resources[].id"],
+    "example": {}
+  },
+  "get_policy": {
+    "permission": "ssh_or_database",
+    "write": false,
+    "params": [
+      { "name": "policy_id", "type": "string", "required": true }
+    ],
+    "returns": ["policy.id", "policy.mode", "policy.enabledGroups", "policy.customCategories", "boundResources"],
+    "example": { "policy_id": "<policy-id>" }
+  },
+  "draft_policy_change": {
+    "permission": "ssh",
+    "write": false,
+    "params": [
+      { "name": "purpose", "type": "string", "required": false },
+      { "name": "policies", "type": "array", "required": false, "conditional": true },
+      { "name": "bindings", "type": "array", "required": false, "conditional": true }
+    ],
+    "returns": ["draftId", "expiresAt", "preview", "confirmationNotice"],
+    "example": { "purpose": "<reason>", "policies": [{ "action": "create", "name": "<policy-name>", "enabled_groups": ["system"] }] }
+  },
+  "submit_policy_change": {
+    "permission": "ssh",
+    "write": true,
+    "params": [
+      { "name": "draft_id", "type": "string", "required": true },
+      { "name": "confirmed", "type": "boolean", "required": true }
+    ],
+    "returns": ["applied", "alreadyApplied", "preview"],
+    "example": { "draft_id": "<draft-id>", "confirmed": false }
+  },
+  "discard_policy_change": {
+    "permission": "ssh",
+    "write": false,
+    "params": [
+      { "name": "draft_id", "type": "string", "required": true }
+    ],
+    "returns": ["discarded", "draftId"],
+    "example": { "draft_id": "<draft-id>" }
+  }
+}

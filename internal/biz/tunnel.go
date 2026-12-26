@@ -23,6 +23,7 @@ import (
 
 var (
 	ErrTunnelNotFound       = errors.New("tunnel not found")
+	ErrTunnelBusy           = errors.New("tunnel is already starting")
 	ErrFreePlanRunningLimit = errors.New("running tunnel limit exceeded")
 )
 
@@ -355,57 +356,91 @@ func (b *TunnelBiz) Toggle(id int, resolveMaxRunning func() int) (model.Tunnel, 
 	if id <= 0 {
 		return model.Tunnel{}, fmt.Errorf("invalid tunnel id")
 	}
+	updated, _, err := b.SetRunning(id, !b.isRunning(id), resolveMaxRunning)
+	return updated, err
+}
+
+// SetRunning drives a tunnel toward the desired running state without toggling
+// in reverse when already in the requested state.
+func (b *TunnelBiz) SetRunning(id int, wantRunning bool, resolveMaxRunning func() int) (model.Tunnel, bool, error) {
+	if id <= 0 {
+		return model.Tunnel{}, false, fmt.Errorf("invalid tunnel id")
+	}
 
 	cfg, err := b.storage.Load()
 	if err != nil {
-		return model.Tunnel{}, err
+		return model.Tunnel{}, false, err
 	}
 
 	tunnel, ok := findTunnelByID(cfg.Tunnels, id)
 	if !ok {
-		return model.Tunnel{}, ErrTunnelNotFound
+		return model.Tunnel{}, false, ErrTunnelNotFound
 	}
 
-	if b.isRunning(id) {
+	b.mu.Lock()
+	_, isStarting := b.starting[id]
+	_, hasRun := b.runs[id]
+	b.mu.Unlock()
+
+	if !wantRunning {
+		if !hasRun && !isStarting {
+			items := []model.Tunnel{tunnel}
+			b.AttachRuntimeState(items)
+			return items[0], false, nil
+		}
 		slog.Info("tunnel toggle stop", "tunnel_id", tunnel.ID, "name", tunnel.Name)
 		if err := b.stopRuntime(id); err != nil {
-			return model.Tunnel{}, err
+			return model.Tunnel{}, false, err
 		}
 		manuallyStopped := true
-		return b.updateStatusWithIntent(id, "stopped", "", &manuallyStopped)
+		updated, err := b.updateStatusWithIntent(id, "stopped", "", &manuallyStopped)
+		return updated, err == nil, err
+	}
+
+	if isStarting {
+		items := []model.Tunnel{tunnel}
+		b.AttachRuntimeState(items)
+		return items[0], false, ErrTunnelBusy
+	}
+	if hasRun {
+		items := []model.Tunnel{tunnel}
+		b.AttachRuntimeState(items)
+		return items[0], false, nil
 	}
 
 	maxRunning := effectiveRunningLimit(resolveMaxRunning())
 	if maxRunning > 0 && b.RunningCount() >= maxRunning {
-		return model.Tunnel{}, fmt.Errorf("%w: limit %d", ErrFreePlanRunningLimit, maxRunning)
+		return model.Tunnel{}, false, fmt.Errorf("%w: limit %d", ErrFreePlanRunningLimit, maxRunning)
 	}
 	manuallyStopped := false
 	if _, err := b.updateStatusWithIntent(id, tunnel.Status, tunnel.LastError, &manuallyStopped); err != nil {
-		return model.Tunnel{}, err
+		return model.Tunnel{}, false, err
 	}
 
 	switch tunnel.ProviderName() {
 	case model.ProviderDevTunnel, model.ProviderCloudflare, model.ProviderFRP:
-		return b.beginAsyncStart(tunnel, nil, maxRunning)
+		updated, err := b.beginAsyncStart(tunnel, nil, maxRunning)
+		return updated, err == nil, err
 	}
 
 	jumpers, err := collectJumpers(cfg.Jumpers, tunnel.JumperIDs)
 	if err != nil {
 		updated, statusErr := b.updateStatus(id, "error", "jumper not found")
 		if statusErr != nil {
-			return model.Tunnel{}, ErrJumperNotFound
+			return model.Tunnel{}, false, ErrJumperNotFound
 		}
-		return updated, nil
+		return updated, false, nil
 	}
 	if tunnel.Mode != "local" && tunnel.Mode != "remote" && tunnel.Mode != "dynamic" {
 		msg := fmt.Sprintf("mode %s is not supported yet, only local, remote and dynamic forward are implemented", tunnel.Mode)
 		updated, statusErr := b.updateStatus(id, "error", msg)
 		if statusErr != nil {
-			return model.Tunnel{}, fmt.Errorf("%s", msg)
+			return model.Tunnel{}, false, fmt.Errorf("%s", msg)
 		}
-		return updated, nil
+		return updated, false, nil
 	}
-	return b.beginAsyncStart(tunnel, jumpers, maxRunning)
+	updated, err := b.beginAsyncStart(tunnel, jumpers, maxRunning)
+	return updated, err == nil, err
 }
 
 func (b *TunnelBiz) TestConnection(payload model.TunnelPayload, inlineJumper *model.JumperPayload) (time.Duration, error) {
@@ -466,6 +501,17 @@ func (b *TunnelBiz) TestConnection(payload model.TunnelPayload, inlineJumper *mo
 		chain = append(chain, inline)
 	}
 
+	skipLocalListen := false
+	if payload.Mode == "local" || payload.Mode == "dynamic" {
+		if cfg, err := b.storage.Load(); err == nil {
+			if payload.EditingTunnelID > 0 && b.isSelfRunningLocalPort(cfg, payload.EditingTunnelID, payload.LocalHost, payload.LocalPort) {
+				skipLocalListen = true
+			} else if conflict, hasConflict := b.findRunningPortConflict(cfg, payload.EditingTunnelID, payload.LocalHost, payload.LocalPort); hasConflict {
+				return 0, fmt.Errorf("PORT_IN_USE_BY_TUNNEL:%s:%d", conflict.Name, payload.LocalPort)
+			}
+		}
+	}
+
 	t := model.Tunnel{
 		Name:       payload.Name,
 		Mode:       payload.Mode,
@@ -474,7 +520,7 @@ func (b *TunnelBiz) TestConnection(payload model.TunnelPayload, inlineJumper *mo
 		RemoteHost: payload.RemoteHost,
 		RemotePort: payload.RemotePort,
 	}
-	return forward.TestTunnelConnection(t, chain)
+	return forward.TestTunnelConnectionWithOptions(t, chain, skipLocalListen)
 }
 
 // AttachRuntimeState overlays live status on a detached configuration snapshot.
@@ -1442,30 +1488,68 @@ func (b *TunnelBiz) newStartedDevRuntime(task *model.Tunnel) (run tunnelRuntime,
 	}
 	unlock := b.lockResource(resourceLockKey(model.ProviderDevTunnel, id))
 	defer unlock()
+	startRuntime := func(tunnelID string, tunnelPort int, portsReady bool) (*devServiceRuntime, error) {
+		targetHost := cfg.LocalHost
+		if targetHost == "" {
+			targetHost = task.LocalHost
+		}
+		rt := &devServiceRuntime{biz: b, key: strings.ToLower(tunnelID), id: task.ID, target: devtunnel.ServiceTarget{Host: targetHost, Port: tunnelPort, LocalPort: port}, portsReady: portsReady, done: make(chan struct{}), events: make(chan forward.RuntimeEvent, 16)}
+		b.mu.Lock()
+		if b.starting[task.ID] != task {
+			b.mu.Unlock()
+			return nil, fmt.Errorf("dev tunnel start canceled")
+		}
+		b.inflight[task.ID] = rt
+		b.mu.Unlock()
+		if err := b.startDevServiceLocked(ctx, rt); err != nil {
+			b.mu.Lock()
+			delete(b.inflight, task.ID)
+			b.mu.Unlock()
+			return nil, err
+		}
+		return rt, nil
+	}
+	if b.canOptimisticallyHostDevTunnel(ctx, task.ID, cfg, id, port) {
+		slog.Info("dev tunnel optimistic direct host", "record_id", task.ID, "tunnel_id", id, "port", cfg.TunnelPort)
+		rt, fastErr := startRuntime(id, cfg.TunnelPort, true)
+		if fastErr == nil {
+			return rt, nil
+		}
+		if ctx.Err() != nil || b.startCanceled(task.ID) || !shouldFallbackDevTunnelPrepare(fastErr) {
+			return nil, fastErr
+		}
+		slog.Warn("dev tunnel optimistic host port mismatch; reconciling remote ports", "record_id", task.ID, "tunnel_id", id, "err", fastErr)
+	}
 	portsReady, err := b.prepareExistingDevTunnel(ctx, task.ID, cfg, id, port, protocol)
 	if err != nil {
 		return nil, err
 	}
 	id = strings.TrimSpace(cfg.TunnelID)
-	targetHost := cfg.LocalHost
-	if targetHost == "" {
-		targetHost = task.LocalHost
+	return startRuntime(id, cfg.TunnelPort, portsReady)
+}
+
+func (b *TunnelBiz) canOptimisticallyHostDevTunnel(ctx context.Context, selfID int, cfg *model.DevTunnelConfig, id string, port int) bool {
+	if ctx.Err() != nil || b.startCanceled(selfID) || cfg == nil || id == "" || cfg.TunnelPort <= 0 || strings.TrimSpace(cfg.LastPublicURL) == "" {
+		return false
 	}
-	runtime := &devServiceRuntime{biz: b, key: strings.ToLower(id), id: task.ID, target: devtunnel.ServiceTarget{Host: targetHost, Port: cfg.TunnelPort, LocalPort: port}, portsReady: portsReady, done: make(chan struct{}), events: make(chan forward.RuntimeEvent, 16)}
-	b.mu.Lock()
-	if b.starting[task.ID] != task {
-		b.mu.Unlock()
-		return nil, fmt.Errorf("dev tunnel start canceled")
+	published, err := b.allocateDevTunnelPort(cfg.LocalHost, port)
+	if err != nil || published != cfg.TunnelPort {
+		return false
 	}
-	b.inflight[task.ID] = runtime
-	b.mu.Unlock()
-	if err := b.startDevServiceLocked(ctx, runtime); err != nil {
-		b.mu.Lock()
-		delete(b.inflight, task.ID)
-		b.mu.Unlock()
-		return nil, err
+	if len(devtunnel.URLsForPort(strings.Split(cfg.LastPublicURL, ","), published)) == 0 {
+		return false
 	}
-	return runtime, nil
+	return b.checkDevTunnelOwner(selfID, id) == nil
+}
+
+func shouldFallbackDevTunnelPrepare(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "cannot safely host") ||
+		strings.Contains(lower, "published a port outside the active service set") ||
+		strings.Contains(lower, "did not publish service port")
 }
 
 // Caller holds the resource lock through reconciliation and host startup.
@@ -1560,6 +1644,8 @@ func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cf
 	if err := check(); err != nil {
 		return false, err
 	}
+	preservedURL := ""
+	access := verified.Resource.Access
 	_, err = b.storage.Update(func(config *conf.Config) error {
 		if err := ensureDevTunnelIDAvailable(config.Tunnels, selfID, model.TunnelPayload{Provider: model.ProviderDevTunnel, DevTunnel: &model.DevTunnelConfig{TunnelID: id}}); err != nil {
 			return err
@@ -1570,9 +1656,17 @@ func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cf
 				if target == nil || !devtunnel.SameTunnelID(target.TunnelID, id) || config.Tunnels[i].LocalPort != port || config.Tunnels[i].LocalHost != cfg.LocalHost {
 					return fmt.Errorf("service configuration changed during startup")
 				}
+				sameBinding := target.TunnelPort == published && deletedPorts == 0 && !ensuredPort
 				target.TunnelID = id
 				target.TunnelPort = published
-				target.LastPublicURL = ""
+				if access == "public" || access == "private" {
+					target.Access = access
+				}
+				if sameBinding && len(devtunnel.URLsForPort(strings.Split(target.LastPublicURL, ","), published)) > 0 {
+					preservedURL = strings.TrimSpace(target.LastPublicURL)
+				} else {
+					target.LastPublicURL = ""
+				}
 				return nil
 			}
 		}
@@ -1583,8 +1677,14 @@ func (b *TunnelBiz) prepareExistingDevTunnel(ctx context.Context, selfID int, cf
 	}
 	cfg.TunnelID = id
 	cfg.TunnelPort = published
-	cfg.LastPublicURL = ""
-	b.forgetURL(selfID)
+	// An unavailable ACL must not authorize a public probe based on stale config.
+	cfg.Access = access
+	cfg.LastPublicURL = preservedURL
+	if preservedURL == "" {
+		b.forgetURL(selfID)
+	} else {
+		b.rememberURL(selfID, preservedURL)
+	}
 	b.updateDevResourceCache(verified.Resource, false)
 	return deletedPorts == 0 && !ensuredPort, nil
 }

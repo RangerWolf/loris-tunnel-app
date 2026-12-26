@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "type": "sql",
+  "mode": "readonly",
+  "rules": [
+    "SELECT",
+    "SHOW",
+    "DESCRIBE",
+    "EXPLAIN"
+  ]
+}

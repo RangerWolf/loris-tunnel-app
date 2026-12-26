@@ -3,12 +3,16 @@ import { useI18n } from 'vue-i18n'
 import TooltipText from '../common/TooltipText.vue'
 import ProviderResourceToolbar from '../common/ProviderResourceToolbar.vue'
 import ProviderRowActions from '../common/ProviderRowActions.vue'
+import { agentStatsForJumper } from '../../utils/gateway-resources'
 
 const props = defineProps({
   jumpers: { type: Array, required: true },
   totalCount: { default: null },
   tunnels: { type: Array, default: () => [] },
   searchQuery: { type: String, default: '' },
+  gatewayLoadState: { type: String, default: 'loading' },
+  agentStatsByJumperId: { type: Object, default: () => new Map() },
+  agentCandidateCounts: { type: Object, default: () => new Map() },
 })
 
 const emit = defineEmits([
@@ -18,6 +22,12 @@ const emit = defineEmits([
   'update-search-query',
   'import-jumper',
   'new-jumper',
+  'view-jumper-tunnels',
+  'view-allowed-resources',
+  'new-tunnel-for-jumper',
+  'batch-add-for-jumper',
+  'batch-agent-for-jumper',
+  'retry-gateway',
 ])
 
 const { t } = useI18n()
@@ -74,15 +84,52 @@ function linkText(count) {
   return count ? t('app.providers.resources.linkedCount', { count }) : t('app.providers.resources.unlinked')
 }
 
-function menuItems() {
+function agentStat(jumper) {
+  return agentStatsForJumper(props.agentStatsByJumperId, jumper?.id)
+}
+
+function agentAllowedCount(jumper) {
+  return Number(agentStat(jumper)?.total) || 0
+}
+
+function agentAllowedTitle(jumper) {
+  const stat = agentStat(jumper)
+  return t('app.providers.resources.agentAllowedTitle', {
+    total: Number(stat?.total) || 0,
+    ssh: Number(stat?.ssh) || 0,
+    database: Number(stat?.database) || 0,
+  })
+}
+
+function agentCandidateCount(jumper) {
+  const id = Number(jumper?.id)
+  if (!Number.isSafeInteger(id) || id <= 0) return 0
+  if (props.agentCandidateCounts instanceof Map) return Number(props.agentCandidateCounts.get(id)) || 0
+  return Number(props.agentCandidateCounts?.[String(id)]) || 0
+}
+
+function menuItems(jumper) {
+  const candidates = agentCandidateCount(jumper)
   return [
-    { key: 'clone', label: t('app.providers.resourceActions.clone') },
-    { key: 'delete', label: t('app.jumpers.actions.delete'), danger: true, separatorBefore: true },
+    { key: 'new-tunnel', label: t('app.jumpers.actions.newTunnel'), icon: 'bi-plus-lg' },
+    { key: 'batch-add', label: t('app.jumpers.actions.batchAdd'), icon: 'bi-plus-square' },
+    {
+      key: 'batch-agent',
+      label: t('app.jumpers.actions.batchAgent'),
+      icon: 'bi-database-add',
+      disabled: candidates === 0,
+      title: candidates === 0 ? t('app.jumpers.actions.batchAgentEmpty') : '',
+    },
+    { key: 'clone', label: t('app.providers.resourceActions.clone'), icon: 'bi-copy', separatorBefore: true },
+    { key: 'delete', label: t('app.jumpers.actions.delete'), icon: 'bi-trash3', danger: true, separatorBefore: true },
   ]
 }
 
 function onAction(key, jumper) {
-  if (key === 'clone') emit('copy-jumper', jumper)
+  if (key === 'new-tunnel') emit('new-tunnel-for-jumper', jumper.id)
+  else if (key === 'batch-add') emit('batch-add-for-jumper', jumper.id)
+  else if (key === 'batch-agent') emit('batch-agent-for-jumper', jumper.id)
+  else if (key === 'clone') emit('copy-jumper', jumper)
   else if (key === 'delete') emit('delete-jumper', jumper)
 }
 
@@ -157,16 +204,59 @@ const searching = () => String(props.searchQuery || '').trim() !== ''
               />
             </td>
             <td>
+              <button
+                v-if="linkedNames(jumper).length"
+                type="button"
+                class="provider-link-btn cell-ellipsis provider-main"
+                :title="linkedNames(jumper).join(', ')"
+                @click="emit('view-jumper-tunnels', jumper.id)"
+              >
+                {{ linkText(linkedNames(jumper).length) }}
+              </button>
               <TooltipText
-                :text="linkText(linkedNames(jumper).length)"
-                :title="linkedNames(jumper).join(', ') || linkText(0)"
-                :class-name="linkedNames(jumper).length ? 'cell-ellipsis' : 'cell-ellipsis provider-muted'"
+                v-else
+                :text="linkText(0)"
+                :title="linkText(0)"
+                class-name="cell-ellipsis provider-muted"
               />
+              <button
+                v-if="gatewayLoadState === 'error'"
+                type="button"
+                class="provider-link-btn cell-ellipsis provider-sub provider-agent-stat"
+                :title="t('app.providers.resources.agentLoadFailed')"
+                :aria-label="t('app.providers.resources.agentLoadFailed')"
+                @click="emit('retry-gateway')"
+              >
+                {{ t('app.providers.resources.agentUnknown') }}
+              </button>
+              <span
+                v-else-if="gatewayLoadState !== 'ready'"
+                class="cell-ellipsis provider-sub provider-agent-stat provider-muted"
+              >
+                {{ t('app.providers.resources.agentLoading') }}
+              </span>
+              <button
+                v-else-if="agentAllowedCount(jumper) > 0"
+                type="button"
+                class="provider-link-btn cell-ellipsis provider-sub provider-agent-stat is-active"
+                :title="agentAllowedTitle(jumper)"
+                :aria-label="agentAllowedTitle(jumper)"
+                @click="emit('view-allowed-resources', jumper.id)"
+              >
+                {{ t('app.providers.resources.agentAllowed', { count: agentAllowedCount(jumper) }) }}
+              </button>
+              <span
+                v-else
+                class="cell-ellipsis provider-sub provider-agent-stat provider-muted"
+                :title="agentAllowedTitle(jumper)"
+              >
+                {{ t('app.providers.resources.agentAllowed', { count: 0 }) }}
+              </span>
             </td>
             <td class="text-end provider-actions-cell">
               <ProviderRowActions
                 :primary="{ label: t('app.jumpers.actions.edit'), icon: 'bi-pencil', disabled: false }"
-                :items="menuItems()"
+                :items="menuItems(jumper)"
                 :menu-label="t('app.providers.resourceActions.more')"
                 @primary="emit('edit-jumper', jumper)"
                 @select="onAction($event, jumper)"

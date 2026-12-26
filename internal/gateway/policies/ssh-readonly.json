@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "type": "ssh",
+  "mode": "readonly",
+  "enabled_groups": [
+    "system",
+    "cpu_memory",
+    "disk",
+    "process",
+    "network",
+    "filesystem",
+    "text_filter",
+    "compressed_logs",
+    "system_logs",
+    "systemd",
+    "docker"
+  ],
+  "custom_commands": {},
+  "allow_pipeline": true,
+  "allow_glob": true,
+  "allow_stderr_merge": true
+}

@@ -60,7 +60,7 @@ func (a *App) initializeCloudSync() error {
 		path,
 		a.machineID,
 		name,
-		cloudsync.SystemVault{},
+		a.systemVault(),
 		cloudsync.Hooks{
 			Snapshot: func() ([]byte, error) {
 				a.configGate.Lock()
@@ -209,6 +209,7 @@ func (a *App) applyCloudConfig(data []byte, expected string) error {
 		_ = a.tunnel.StartPreviouslyRunning(running, a.tunnelStartLimit())
 		return e
 	}
+	a.refreshGatewayAuthorization()
 	// Autostart failures are connection errors, not a failed file restoration.
 	if e = a.tunnel.StartAutoStart(a.tunnelStartLimit()); e != nil {
 		return &cloudsync.AppliedError{Err: fmt.Errorf("file restored; auto-start failed: %w", e)}

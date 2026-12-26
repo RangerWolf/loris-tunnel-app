@@ -13,8 +13,11 @@ import '../src/styles/theme.css'
 import i18n from '../src/i18n'
 import Preview from './Preview.vue'
 
-const locale = new URLSearchParams(location.search).get('locale')
-i18n.global.locale.value = locale === 'zh-CN' ? 'zh-CN' : 'en'
+const params = new URLSearchParams(location.search)
+const locale = params.get('locale')
+if (params.get('accent') === 'green') document.documentElement.dataset.accent = 'green'
+if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark'
+i18n.global.locale.value = ['zh-CN', 'zh-HK', 'zh-TW', 'en', 'ru'].includes(locale) ? locale : 'en'
 document.documentElement.lang = i18n.global.locale.value
 installPreviewBridge()
 createApp(Preview).use(i18n).mount('#app')

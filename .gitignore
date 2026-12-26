@@ -11,6 +11,7 @@
 !build/
 !build/**
 build/bin/
+build/dev-extensions/
 build/windows/installer/
 
 # Node / frontend outputs
@@ -21,6 +22,7 @@ frontend/package.json.md5
 
 # Local machine / runtime config
 config.toml
+/gateway/
 cloud-sync.json
 cloud-sync.json.tmp
 sync*.json

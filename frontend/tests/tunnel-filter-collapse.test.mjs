@@ -6,10 +6,10 @@ import { ref, watch, nextTick } from 'vue'
 
 const source = readFileSync(new URL('../src/components/pages/TunnelsPage.vue', import.meta.url), 'utf8')
 
-test('provider and status changes preserve collapsed groups, including hidden groups', async () => {
+test('provider, status and agent changes preserve collapsed groups, including hidden groups', async () => {
   const c = vm.createContext({
     ref, watch, props: { searchQuery: '' }, emit() {},
-    localSearchQuery: ref(''), statusFilter: ref('all'), providerFilter: ref('all'),
+    localSearchQuery: ref(''), statusFilter: ref('all'), providerFilter: ref('all'), agentFilter: ref('all'),
     collapsedSectionKeys: ref(new Set(['company', 'hidden'])),
     tunnelSections: ref([{ key: 'company', tunnels: [{ id: 1 }] }]),
   })
@@ -23,6 +23,11 @@ test('provider and status changes preserve collapsed groups, including hidden gr
   }
   for (const status of ['running', 'error', 'all']) {
     c.statusFilter.value = status
+    await nextTick()
+    assert.deepEqual([...c.collapsedSectionKeys.value], ['company', 'hidden'])
+  }
+  for (const agent of ['linked', 'unlinked', 'allowed', 'all']) {
+    c.agentFilter.value = agent
     await nextTick()
     assert.deepEqual([...c.collapsedSectionKeys.value], ['company', 'hidden'])
   }

@@ -4,6 +4,8 @@ package cloudsync
 
 import "fmt"
 
+func NewSystemVault(string) Vault { return SystemVault{} }
+
 func (SystemVault) Get(string) (string, error) {
 	return "", fmt.Errorf("cloud sync requires macOS Keychain or Windows Credential Manager")
 }

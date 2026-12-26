@@ -35,9 +35,14 @@ async function renderForm(tunnelForm, extras = {}) {
 
 test('custom id option stays selectable and sentinel never leaks into the missing-id option', async () => {
   const html = await renderForm({ tunnelIdMode: 'auto', access: 'private' })
-  assert.match(html, /<option value="__custom__">Custom Tunnel ID<\/option>/)
-  // In auto mode the select holds the empty value, never the sentinel.
-  assert.match(html, /<select id="devtunnel-id" class="form-select" value="">/)
+  assert.match(html, /id="devtunnel-id"/)
+  assert.match(html, /Create a new Tunnel ID automatically/)
+  assert.doesNotMatch(html, /<select[\s>]/)
+  assert.doesNotMatch(html, /__custom__/)
+  const custom = await renderForm({ tunnelIdMode: 'custom', access: 'private', devTunnelName: '' })
+  assert.match(custom, /Custom Tunnel ID/)
+  assert.match(custom, /id="devtunnel-custom-id"/)
+  assert.doesNotMatch(custom, />__custom__</)
 })
 
 test('custom mode shows the name input with validation and occupancy hints', async () => {

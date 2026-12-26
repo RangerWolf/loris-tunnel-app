@@ -268,10 +268,10 @@ async function copyId(id) {
 
 function resourceMenuItems(item) {
   return [
-    { key: 'details', label: t('app.providers.resourceActions.details') },
-    { key: 'copy', label: copiedId.value === item.id ? t('app.providers.copiedId') : t('app.providers.resourceActions.copyId') },
-    { key: 'create', label: t('app.providers.resourceActions.useId'), disabled: !item.credentialReady },
-    { key: 'delete', label: t('app.providers.resourceActions.deleteId'), danger: true, separatorBefore: true },
+    { key: 'details', label: t('app.providers.resourceActions.details'), icon: 'bi-eye' },
+    { key: 'copy', label: copiedId.value === item.id ? t('app.providers.copiedId') : t('app.providers.resourceActions.copyId'), icon: copiedId.value === item.id ? 'bi-check2' : 'bi-copy' },
+    { key: 'create', label: t('app.providers.resourceActions.useId'), icon: 'bi-plus-lg', disabled: !item.credentialReady },
+    { key: 'delete', label: t('app.providers.resourceActions.deleteId'), icon: 'bi-trash3', danger: true, separatorBefore: true },
   ]
 }
 

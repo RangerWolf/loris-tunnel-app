@@ -38,6 +38,15 @@ func TestJumperConnection(jumper model.Jumper) error {
 // TestTunnelConnection verifies tunnel prerequisites and target reachability.
 // Currently it supports "local", "remote" and "dynamic" modes only.
 func TestTunnelConnection(tunnel model.Tunnel, jumpers []model.Jumper) (time.Duration, error) {
+	return TestTunnelConnectionWithOptions(tunnel, jumpers, false)
+}
+
+// TestTunnelConnectionWithOptions verifies tunnel prerequisites and target
+// reachability. When skipLocalListen is true (only set by the backend when the
+// edited tunnel itself already holds the exact local host and port), it skips
+// the redundant local bind check while still testing the full SSH chain and
+// remote target reachability.
+func TestTunnelConnectionWithOptions(tunnel model.Tunnel, jumpers []model.Jumper, skipLocalListen bool) (time.Duration, error) {
 	mode := strings.TrimSpace(tunnel.Mode)
 	if mode == "" {
 		mode = "local"
@@ -46,7 +55,7 @@ func TestTunnelConnection(tunnel model.Tunnel, jumpers []model.Jumper) (time.Dur
 		return 0, fmt.Errorf("mode %s test is not supported yet", mode)
 	}
 
-	if mode == "local" || mode == "dynamic" {
+	if !skipLocalListen && (mode == "local" || mode == "dynamic") {
 		localHost := strings.TrimSpace(tunnel.LocalHost)
 		if localHost == "" {
 			localHost = "127.0.0.1"

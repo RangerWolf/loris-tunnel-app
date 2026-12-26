@@ -106,15 +106,32 @@ test('polling during a request keeps its busy status and loading record', async 
 })
 
 test('free users are blocked at three active slots', async () => {
-  const target = { id: 4, name: 't4', status: 'stopped' }
-  const { context: c, calls, dialogs } = setup([target], false)
+  for (const status of ['stopped', 'error']) {
+    const target = { id: 4, name: 't4', status }
+    const { context: c, calls, dialogs } = setup([target], false)
+    c.activeSlots.value = 3
+    await c.toggleTunnel(target)
+    assert.equal(calls.length, 0)
+    assert.equal(dialogs.length, 1)
+    assert.equal(dialogs[0].mode, 'confirm')
+    assert.equal(dialogs[0].message, 'config.messages.freePlanRunningLimit')
+    assert.equal(typeof dialogs[0].onConfirm, 'function')
+  }
+})
+
+test('free users can stop a reconnecting tunnel even at three active slots', async () => {
+  const target = { id: 1, name: 't1', status: 'reconnecting', lastError: 'connection lost' }
+  const { context: c, calls, dialogs, request } = setup([target], false)
   c.activeSlots.value = 3
-  await c.toggleTunnel(target)
-  assert.equal(calls.length, 0)
-  assert.equal(dialogs.length, 1)
-  assert.equal(dialogs[0].mode, 'confirm')
-  assert.equal(dialogs[0].message, 'config.messages.freePlanRunningLimit')
-  assert.equal(typeof dialogs[0].onConfirm, 'function')
+  const done = c.toggleTunnel(target)
+  assert.deepEqual(calls, [1])
+  assert.equal(dialogs.length, 0)
+  assert.equal(c.pendingTunnelActions.get(1), 'stop')
+  assert.equal(c.tunnels.value[0].status, 'busy')
+  request.resolve({ ...target, status: 'stopped', lastError: '' })
+  await done
+  assert.equal(c.pendingTunnelActions.size, 0)
+  assert.equal(c.tunnels.value[0].status, 'stopped')
 })
 
 test('Pro can start a fourth tunnel even with an old three-slot snapshot', async () => {

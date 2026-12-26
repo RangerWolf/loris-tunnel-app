@@ -312,6 +312,44 @@
   line-height: 18px;
 }
 
+.providers-page .provider-link-btn {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--lt-accent-ink);
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.providers-page .provider-link-btn:hover {
+  color: var(--lt-ink);
+}
+
+.providers-page .provider-link-btn:focus-visible {
+  outline: 2px solid var(--lt-accent-ink);
+  outline-offset: 2px;
+}
+
+.providers-page .provider-agent-stat {
+  display: block;
+  max-width: 100%;
+  margin-top: 0;
+}
+
+.providers-page .provider-agent-stat.is-active {
+  color: var(--lt-accent-ink);
+}
+
+.providers-page .provider-agent-stat.is-active:hover {
+  color: var(--lt-ink);
+}
+
 .providers-page .provider-port-cell,
 .providers-page .provider-actions-cell {
   white-space: nowrap;

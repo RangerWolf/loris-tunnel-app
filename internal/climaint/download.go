@@ -81,6 +81,7 @@ func request(ctx context.Context, method, address string) (*http.Response, error
 	}
 	return resp, nil
 }
+
 func (m *Manager) latest(ctx context.Context, cached candidate) (candidate, error) {
 	item := candidate{ID: newID(), Kind: "release", CheckedAt: time.Now()}
 	if m.Spec.DirectURL != "" && m.Spec.Provider != "devtunnel" {

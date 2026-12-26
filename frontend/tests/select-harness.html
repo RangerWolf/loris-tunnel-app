@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <body>
+    <div id="app"></div>
+    <script type="module">
+      import 'bootstrap/dist/css/bootstrap.min.css'
+      import 'bootstrap-icons/font/bootstrap-icons.css'
+      import '/src/style.css'
+      import '/src/styles/theme.css'
+      import { createApp } from 'vue'
+      import { createI18n } from 'vue-i18n'
+      import Harness from '/tests/SelectHarness.vue'
+
+      createApp(Harness)
+        .use(createI18n({ legacy: false, locale: 'en', messages: { en: {} } }))
+        .mount('#app')
+    </script>
+  </body>
+</html>

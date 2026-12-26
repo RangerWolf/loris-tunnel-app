@@ -23,6 +23,7 @@ import (
 	"loris-tunnel/internal/conf"
 	"loris-tunnel/internal/device"
 	"loris-tunnel/internal/devtunnel"
+	"loris-tunnel/internal/gateway"
 	"loris-tunnel/internal/license"
 	"loris-tunnel/internal/model"
 	"loris-tunnel/internal/sshconfig"
@@ -69,6 +70,11 @@ type App struct {
 	aiDebug       *aidebug.Service
 	machineID     string
 	initErr       error
+
+	gateway    *gateway.Service
+	gatewayErr error
+	vaultMu    sync.Mutex
+	vault      cloudsync.Vault
 
 	trayMu   sync.Mutex
 	trayShow *systray.MenuItem
@@ -242,6 +248,7 @@ func (a *App) startup(ctx context.Context) {
 	slog.Info("license client initialized", "build_type", buildType, "api_base_url", a.license.BaseURL())
 	slog.Info("app startup")
 	if err := a.ensureReady(); err == nil {
+		a.initializeGateway()
 		a.syncAutoRunWithConfig()
 		a.cloudSyncErr = a.initializeCloudSync()
 		if a.cloudSync != nil {
@@ -284,6 +291,9 @@ func (a *App) shutdown(ctx context.Context) {
 	_ = ctx
 	a.allowClose.Store(true)
 	slog.Info("app shutdown")
+	if a.gateway != nil {
+		a.gateway.Close()
+	}
 	if a.cloudSync != nil {
 		a.cloudSync.Close()
 	}
@@ -494,6 +504,11 @@ func (a *App) GetTrafficStats() (model.TrafficStats, error) {
 	}
 
 	up, down := a.tunnel.TrafficSnapshot()
+	if a.gateway != nil {
+		gatewayUp, gatewayDown := a.gateway.TrafficSnapshot()
+		up += gatewayUp
+		down += gatewayDown
+	}
 	now := time.Now()
 
 	a.trafficMu.Lock()
@@ -562,7 +577,9 @@ func (a *App) UpdateJumper(id int, payload model.JumperPayload) (model.Jumper, e
 	if err := a.ensureReady(); err != nil {
 		return model.Jumper{}, err
 	}
-	return a.jumper.Update(id, payload)
+	result, err := a.jumper.Update(id, payload)
+	a.refreshGatewayAuthorization()
+	return result, err
 }
 
 func (a *App) TestJumperConnection(payload model.JumperPayload) error {
@@ -577,6 +594,11 @@ func (a *App) DeleteJumper(id int) error {
 	defer a.configGate.Unlock()
 	if err := a.ensureReady(); err != nil {
 		return err
+	}
+	if a.gateway != nil {
+		if err := a.gateway.CheckJumperDeletion(id); err != nil {
+			return err
+		}
 	}
 	return a.jumper.Delete(id)
 }
@@ -623,7 +645,13 @@ func (a *App) DeleteGroup(id int) error {
 	if err := a.ensureReady(); err != nil {
 		return err
 	}
-	return a.group.Delete(id)
+	if err := a.group.Delete(id); err != nil {
+		return err
+	}
+	if a.gateway != nil {
+		_ = a.gateway.ClearGroup(id)
+	}
+	return nil
 }
 
 func (a *App) ReorderGroups(ids []int) error {
@@ -650,7 +678,25 @@ func (a *App) UpdateTunnel(id int, payload model.TunnelPayload) (model.Tunnel, e
 	if err := a.ensureReady(); err != nil {
 		return model.Tunnel{}, err
 	}
-	return a.tunnel.Update(id, payload)
+	result, err := a.tunnel.Update(id, payload)
+	a.refreshGatewayAuthorization()
+	return result, err
+}
+
+func (a *App) UpdateTunnelSmart(id int, payload model.TunnelPayload) (model.UpdateTunnelResult, error) {
+	if err := a.ensureReady(); err != nil {
+		return model.UpdateTunnelResult{}, err
+	}
+	suspend := func() {
+		if a.gateway != nil {
+			a.gateway.SuspendTunnelAuthorization(id)
+		}
+	}
+	result, err := a.tunnel.UpdateRunningSSHLocal(id, payload, a.tunnelStartLimit, suspend)
+	if err == nil && (result.Action == "restarted" || result.Action == "updated_stopped") {
+		a.refreshGatewayAuthorization()
+	}
+	return result, err
 }
 
 func (a *App) MoveTunnelToGroup(id int, groupID int) (model.Tunnel, error) {
@@ -818,6 +864,9 @@ func (a *App) DeleteTunnel(id int) error {
 	if err := a.ensureReady(); err != nil {
 		return err
 	}
+	if err := a.checkGatewayTunnelDeletion(id); err != nil {
+		return err
+	}
 	return a.tunnel.Delete(id)
 }
 
@@ -831,11 +880,16 @@ func (a *App) PreviewTunnelDeletion(id int) (biz.DeletionPreview, error) {
 }
 
 func (a *App) DeleteTunnelWithOptions(id int, cleanupRemote bool) (biz.DeletionResult, error) {
+	a.configGate.Lock()
+	defer a.configGate.Unlock()
 	if err := a.ensureReady(); err != nil {
 		return biz.DeletionResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	if err := a.checkGatewayTunnelDeletion(id); err != nil {
+		return biz.DeletionResult{}, err
+	}
 	return a.tunnel.DeleteTunnelWithOptions(ctx, id, cleanupRemote), nil
 }
 
@@ -895,7 +949,8 @@ func (a *App) ListDevTunnelResources(force bool) (devtunnel.ResourceList, error)
 	if err := a.ensureReady(); err != nil {
 		return devtunnel.ResourceList{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// list, then access and port queries. Each CLI call allows 45s; 20s cancelled the second round.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	return a.tunnel.ListDevTunnelResourcesCached(ctx, force), nil
 }
@@ -917,7 +972,8 @@ func (a *App) GetDevTunnelResource(id string, force bool) (devtunnel.ResourceDet
 	if err := a.ensureReady(); err != nil {
 		return devtunnel.ResourceDetail{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// show, then port and access queries share one budget with the list refresh.
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	return a.tunnel.GetDevTunnelResourceCached(ctx, id, force), nil
 }
@@ -1454,6 +1510,7 @@ func (a *App) ImportConfig(srcPath string) error {
 		}
 		return err
 	}
+	a.refreshGatewayAuthorization()
 	_ = a.tunnel.StartAutoStart(a.tunnelStartLimit())
 
 	slog.Info("config imported", "src", srcPath)

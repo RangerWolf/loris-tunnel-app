@@ -245,9 +245,6 @@ func (h *Host) supervise(ctx context.Context) {
 		if err == nil {
 			err = h.runOnce(ctx, &ready, owner, hostConfigured || direct)
 		}
-		if direct && ready.Load() {
-			hostConfigured = true
-		}
 		if !hostConfigured && !direct && !ready.Load() && err != nil && strings.Contains(err.Error(), "Batch update of ports is not supported") {
 			hostConfigured = true
 			continue
@@ -452,6 +449,14 @@ func (h *Host) readOutput(stdout io.Reader, ready *atomic.Bool, attemptReady cha
 			currentURLs = mergeURLs(currentURLs, ParseHostURLs(line))
 			currentURL = strings.Join(preferURLList(currentURLs), ", ")
 		}
+		if isReady && h.existingPorts && len(h.targets) > 0 && !publishedURLsMatchTargets(currentURLs, h.targets) {
+			attemptReason = "cannot safely host existing tunnel: published ports do not match active services"
+			h.mu.Lock()
+			cmd := h.cmd
+			h.mu.Unlock()
+			killProcessTree(cmd)
+			return attemptReason + "\n" + output
+		}
 		if isReady && currentURL != "" && ready.CompareAndSwap(false, true) {
 			h.mu.Lock()
 			h.url = currentURL
@@ -536,7 +541,7 @@ func hostFailureKind(err error) string {
 			return "auth"
 		}
 	}
-	for _, word := range []string{"contain cli process", "record cli process", "read cli output", "access is denied", "access denied", "already connected", "already hosted", "conflict", "not found", "invalid dev tunnel", "invalid tunnel", "invalid argument", "invalid configuration", "not installed", "permission", "forbidden"} {
+	for _, word := range []string{"cannot safely host", "contain cli process", "record cli process", "read cli output", "access is denied", "access denied", "already connected", "already hosted", "conflict", "not found", "invalid dev tunnel", "invalid tunnel", "invalid argument", "invalid configuration", "not installed", "permission", "forbidden"} {
 		if strings.Contains(text, word) {
 			return "fatal"
 		}
@@ -565,6 +570,30 @@ func configuredPortsAreActive(resource Resource, targets []ServiceTarget) bool {
 	}
 	for _, port := range resource.Ports {
 		if !active[port.Number] {
+			return false
+		}
+	}
+	return true
+}
+
+func publishedURLsMatchTargets(urls []string, targets []ServiceTarget) bool {
+	if len(urls) == 0 || len(targets) == 0 {
+		return false
+	}
+	for _, value := range urls {
+		matched := false
+		for _, target := range targets {
+			if len(URLsForPort([]string{value}, target.Port)) > 0 {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	for _, target := range targets {
+		if len(URLsForPort(urls, target.Port)) == 0 {
 			return false
 		}
 	}

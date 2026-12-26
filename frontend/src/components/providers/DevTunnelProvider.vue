@@ -1,4 +1,5 @@
 <script setup>
+import BootstrapSelect from '../common/BootstrapSelect.vue'
 import CLIUpdateDialog from '../common/CLIUpdateDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -308,10 +309,10 @@ function accessLabel(value) {
 
 function resourceMenuItems(item) {
   return [
-    { key: 'details', label: t('app.providers.resourceActions.details'), disabled: !signedIn.value },
-    { key: 'copy', label: copiedId.value === item.id ? t('app.providers.copiedId') : t('app.providers.resourceActions.copyId') },
-    { key: 'create', label: t('app.providers.resourceActions.useId'), disabled: !signedIn.value },
-    { key: 'delete', label: t('app.providers.resourceActions.deleteId'), danger: true, separatorBefore: true, disabled: !signedIn.value },
+    { key: 'details', label: t('app.providers.resourceActions.details'), icon: 'bi-eye', disabled: !signedIn.value },
+    { key: 'copy', label: copiedId.value === item.id ? t('app.providers.copiedId') : t('app.providers.resourceActions.copyId'), icon: copiedId.value === item.id ? 'bi-check2' : 'bi-copy' },
+    { key: 'create', label: t('app.providers.resourceActions.useId'), icon: 'bi-plus-lg', disabled: !signedIn.value },
+    { key: 'delete', label: t('app.providers.resourceActions.deleteId'), icon: 'bi-trash3', danger: true, separatorBefore: true, disabled: !signedIn.value },
   ]
 }
 
@@ -548,10 +549,7 @@ function onAccountAction(key) {
               </div>
               <div class="col-6">
                 <label class="form-label">{{ t('app.modals.tunnel.expirationUnit') }}</label>
-                <select v-model="createUnit" class="form-select">
-                  <option value="h">{{ t('app.modals.tunnel.expirationHours') }}</option>
-                  <option value="d">{{ t('app.modals.tunnel.expirationDays') }}</option>
-                </select>
+                <BootstrapSelect v-model="createUnit" :options="[{value:'h',label:$t('app.modals.tunnel.expirationHours')},{value:'d',label:$t('app.modals.tunnel.expirationDays')}]" />
               </div>
             </div>
             <label class="form-label mt-3">{{ t('app.modals.tunnel.access') }}</label>

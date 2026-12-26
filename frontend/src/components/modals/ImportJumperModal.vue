@@ -1,4 +1,5 @@
 <script setup>
+import BootstrapSelect from '../common/BootstrapSelect.vue'
 import { computed, ref, watch } from 'vue'
 
 const props = defineProps({
@@ -250,15 +251,7 @@ watch(
         <div class="mb-2">
           <label class="form-label">{{ $t('app.modals.importJumper.source') }}</label>
           <div class="import-jumper-source-row">
-            <select
-              class="form-select"
-              :value="selectedSourcePath"
-              @change="$emit('update:selectedSourcePath', $event.target.value)"
-            >
-              <option v-for="source in sources" :key="source.path" :value="source.path">
-                {{ source.label }}
-              </option>
-            </select>
+            <BootstrapSelect :model-value="selectedSourcePath" @change="$emit('update:selectedSourcePath', $event)" :options="sources.map(s=>({value:s.path,label:s.label}))" />
             <button type="button" class="btn btn-outline-primary parse-btn import-jumper-load-btn" :disabled="!canLoad" @click="$emit('load')">
               {{ loading ? $t('app.modals.importJumper.loading') : $t('app.modals.importJumper.load') }}
             </button>
@@ -478,17 +471,10 @@ watch(
 }
 
 .import-dialog-footer {
-  padding: 0.72rem 0.92rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.import-dialog-footer .btn {
-  font-size: 0.8rem;
-  padding: 0.375rem 0.75rem;
-  min-height: 32px;
+  gap: 12px;
 }
 
 .import-jumper-footer-status {

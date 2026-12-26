@@ -283,3 +283,128 @@ exit 2
 		})
 	}
 }
+
+func TestPreflightCachesRecentSignInAndInvalidates(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "devtunnel")
+	logFile := filepath.Join(dir, "calls.log")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %q
+if [ "$1" = "--version" ]; then
+  echo "Tunnel CLI version: 1.0.2214"
+  exit 0
+fi
+if [ "$1 $2" = "user show" ]; then
+  echo '{"status":"Logged in","username":"alice","provider":"github"}'
+  exit 0
+fi
+if [ "$1 $2" = "user logout" ]; then
+  exit 0
+fi
+exit 0
+`, logFile)
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(binary)
+	ctx := context.Background()
+	if err := c.Preflight(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Preflight(ctx); err != nil {
+		t.Fatal(err)
+	}
+	calls := func() int {
+		raw, _ := os.ReadFile(logFile)
+		return strings.Count(string(raw), "user show -j")
+	}
+	if got := calls(); got != 1 {
+		t.Fatalf("expected 1 user show call with cache, got %d", got)
+	}
+	c.noteLoginRejected(ResourceAuth)
+	if err := c.Preflight(ctx); err == nil {
+		t.Fatal("expected Preflight to reject after noteLoginRejected")
+	}
+	if got := calls(); got != 2 {
+		t.Fatalf("expected cache invalidation on auth rejection, got %d calls", got)
+	}
+	c.clearLoginRejected()
+	if err := c.Preflight(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Logout(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Preflight(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls(); got != 4 {
+		t.Fatalf("expected cache invalidation on logout, got %d calls", got)
+	}
+}
+
+func TestHostExistingPortsReconnectSkipsShowAndRejectsDrift(t *testing.T) {
+	for _, drift := range []bool{false, true} {
+		t.Run(fmt.Sprintf("drift=%t", drift), func(t *testing.T) {
+			dir := t.TempDir()
+			binary := filepath.Join(dir, "devtunnel")
+			counter := filepath.Join(dir, "host.count")
+			script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "show" ]; then
+  echo 'unexpected show call during existing-ports reconnect' >&2
+  exit 1
+fi
+if [ "$1" = "host" ]; then
+  n=0; [ ! -f %q ] || n=$(cat %q)
+  n=$((n+1)); echo "$n" > %q
+  if [ "$n" = "1" ]; then
+    echo 'Connect via browser: https://abc-8080.usw3.devtunnels.ms'
+    echo 'Ready to accept connections for tunnel: abc.usw3'
+    sleep 0.1
+    echo 'relay network lost' >&2
+    exit 1
+  fi
+  if [ %q = "true" ]; then
+    echo 'Connect via browser: https://abc-8080.usw3.devtunnels.ms, https://abc-9090.usw3.devtunnels.ms'
+    echo 'Ready to accept connections for tunnel: abc.usw3'
+  else
+    echo 'Connect via browser: https://abc-8080.usw3.devtunnels.ms'
+    echo 'Ready to accept connections for tunnel: abc.usw3'
+  fi
+  while :; do sleep 1; done
+fi
+exit 2
+`, counter, counter, counter, fmt.Sprint(drift))
+			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			h := NewClient(binary).NewServiceHost("abc.usw3", []ServiceTarget{{Host: "127.0.0.1", Port: 8080, LocalPort: 8080}})
+			h.UseExistingPorts()
+			h.retryDelay = time.Millisecond
+			h.jitter = func(d time.Duration) time.Duration { return d }
+			if err := h.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer h.Stop()
+			timeout := time.After(5 * time.Second)
+			for {
+				select {
+				case <-h.Done():
+					if !drift || h.Err() == nil || !strings.Contains(h.Err().Error(), "cannot safely host") {
+						t.Fatalf("unexpected done: drift=%t err=%v", drift, h.Err())
+					}
+					return
+				case e := <-h.Events():
+					if e.Type == forward.RuntimeEventReconnected {
+						if drift {
+							t.Fatal("drifted ports should not reconnect")
+						}
+						return
+					}
+				case <-timeout:
+					t.Fatal("timed out waiting for reconnect outcome")
+				}
+			}
+		})
+	}
+}

@@ -31,6 +31,9 @@ const props = defineProps({
   cloudflareDetail: { type: Object, default: null },
   cloudflareCreateError: { type: String, default: '' },
   cloudflareZones: { type: Object, default: () => ({ state: 'idle', detail: '', items: [] }) },
+  gatewayLoadState: { type: String, default: 'loading' },
+  agentStatsByJumperId: { type: Object, default: () => new Map() },
+  agentCandidateCounts: { type: Object, default: () => new Map() },
 })
 
 const emit = defineEmits([
@@ -43,6 +46,12 @@ const emit = defineEmits([
   'copy-jumper',
   'edit-jumper',
   'delete-jumper',
+  'view-jumper-tunnels',
+  'view-allowed-resources',
+  'new-tunnel-for-jumper',
+  'batch-add-for-jumper',
+  'batch-agent-for-jumper',
+  'retry-gateway',
   'refresh-devtunnel',
   'install-devtunnel',
   'cancel-devtunnel-install',
@@ -127,12 +136,21 @@ function onTabKeydown(event) {
         :total-count="jumperTotal"
         :tunnels="tunnels"
         :search-query="searchQuery"
+        :gateway-load-state="gatewayLoadState"
+        :agent-stats-by-jumper-id="agentStatsByJumperId"
+        :agent-candidate-counts="agentCandidateCounts"
         @update-search-query="emit('update-search-query', $event)"
         @import-jumper="emit('import-jumper')"
         @new-jumper="emit('new-jumper')"
         @copy-jumper="emit('copy-jumper', $event)"
         @edit-jumper="emit('edit-jumper', $event)"
         @delete-jumper="emit('delete-jumper', $event)"
+        @view-jumper-tunnels="emit('view-jumper-tunnels', $event)"
+        @view-allowed-resources="emit('view-allowed-resources', $event)"
+        @new-tunnel-for-jumper="emit('new-tunnel-for-jumper', $event)"
+        @batch-add-for-jumper="emit('batch-add-for-jumper', $event)"
+        @batch-agent-for-jumper="emit('batch-agent-for-jumper', $event)"
+        @retry-gateway="emit('retry-gateway')"
       />
     </div>
     <div v-else-if="tab === 'devtunnel'" id="provider-panel-devtunnel" role="tabpanel" aria-labelledby="provider-tab-devtunnel">

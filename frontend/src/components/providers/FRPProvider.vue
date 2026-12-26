@@ -134,7 +134,7 @@ onMounted(() => run('check', refreshFRP))
                   :class-name="linked(server).length ? 'cell-ellipsis' : 'cell-ellipsis provider-muted'"
                 />
               </td>
-              <td class="text-end provider-actions-cell"><ProviderRowActions :menu-label="t('app.providers.resourceActions.more')" :items="[{key:'create',label:t('app.frp.createTunnel'),disabled:!!busy},{key:'view',label:t('app.frp.viewTunnels')},{key:'edit',label:t('app.frp.edit'),disabled:!!busy},{key:'delete',label:t('app.frp.delete'),danger:true,separatorBefore:true,disabled:!!busy || linked(server).length > 0}]" @select="action($event, server)" /></td>
+              <td class="text-end provider-actions-cell"><ProviderRowActions :menu-label="t('app.providers.resourceActions.more')" :items="[{key:'create',label:t('app.frp.createTunnel'),icon:'bi-plus-lg',disabled:!!busy},{key:'view',label:t('app.frp.viewTunnels'),icon:'bi-eye'},{key:'edit',label:t('app.frp.edit'),icon:'bi-sliders',disabled:!!busy},{key:'delete',label:t('app.frp.delete'),icon:'bi-trash3',danger:true,separatorBefore:true,disabled:!!busy || linked(server).length > 0}]" @select="action($event, server)" /></td>
             </tr>
           </tbody>
         </table>
